@@ -1,0 +1,194 @@
+[
+  {
+    "id": "1903",
+    "name": "Outpost GLB",
+    "src": "assets/Models/OutPost.glb",
+    "transform": {
+      "position": {
+        "x": 96,
+        "y": 0.1,
+        "z": 112
+      },
+      "scale": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      },
+      "rotation": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "w": 1
+      },
+      "parent": 0
+    }
+  },
+  {
+    "id": "1907",
+    "name": "Island Terrain GLB",
+    "src": "assets/Models/IslandTerrain.glb",
+    "transform": {
+      "position": {
+        "x": 240,
+        "y": -1.6,
+        "z": 240
+      },
+      "scale": {
+        "x": 16,
+        "y": 4,
+        "z": 16
+      },
+      "rotation": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "w": 1
+      },
+      "parent": 0
+    }
+  },
+  {
+    "id": "1915",
+    "name": "Arena GLB",
+    "src": "assets/Models/Arena.glb",
+    "transform": {
+      "position": {
+        "x": 240,
+        "y": 0.92,
+        "z": 80
+      },
+      "scale": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      },
+      "rotation": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "w": 1
+      },
+      "parent": 0
+    }
+  },
+  {
+    "id": "1916",
+    "name": "Exodus City GLB",
+    "src": "assets/Models/ExodusCity.glb",
+    "transform": {
+      "position": {
+        "x": 240,
+        "y": 0.1,
+        "z": 216
+      },
+      "scale": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      },
+      "rotation": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "w": 1
+      },
+      "parent": 0
+    }
+  },
+  {
+    "id": "1917",
+    "name": "Scavenger Camp GLB",
+    "src": "assets/Models/ScavengerCamp.glb",
+    "transform": {
+      "position": {
+        "x": 384,
+        "y": 0.5,
+        "z": 107
+      },
+      "scale": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      },
+      "rotation": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "w": 1
+      },
+      "parent": 0
+    }
+  },
+  {
+    "id": "1918",
+    "name": "Ruins GLB",
+    "src": "assets/Models/Ruins_v16_supplied.glb",
+    "transform": {
+      "position": {
+        "x": 93,
+        "y": 1.2,
+        "z": 296
+      },
+      "scale": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      },
+      "rotation": {
+        "x": 0,
+        "y": 1,
+        "z": 0,
+        "w": 6.123233995736766e-17
+      },
+      "parent": 0
+    }
+  },
+  {
+    "id": "1919",
+    "name": "Plant GLB",
+    "src": "assets/Models/Plant.glb",
+    "transform": {
+      "position": {
+        "x": 270,
+        "y": 0.35,
+        "z": 384
+      },
+      "scale": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      },
+      "rotation": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "w": 1
+      },
+      "parent": 0
+    }
+  },
+  {
+    "id": "1920",
+    "name": "Docks GLB",
+    "src": "assets/Models/Docks.glb",
+    "transform": {
+      "position": {
+        "x": 387,
+        "y": 0.25,
+        "z": 285
+      },
+      "scale": {
+        "x": 1,
+        "y": 1,
+        "z": 1
+      },
+      "rotation": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "w": 1
+      },
+      "parent": 0
+    }
+  }
+]
