@@ -56,7 +56,9 @@ Operations give a player a short goal, a squad a weekly target and both a longer
 
 Use native Decentraland chat to agree on a route. The squad leader invites players into a group of two to four. Members can leave and leadership can change. A returning group can work toward five weekly squad completions while individual players advance daily goals. Players can review badges, listings and requests at the trader.
 
-Operations use `Storage.player` with the key `project-exodus-operations-v1`. Verify reconnects, reward claims and reset boundaries with live clients before promising persistent rewards. Wallet delivery remains unverified.
+Verified online wallets restore a combined campaign, inventory, equipment and operations record through the room server. On first use the server imports existing loadout and operations records from Decentraland storage. The dedicated Project Exodus Worker stores the active record in SQLite. Offline solo and guests do not submit ranked progress. Health and active encounters reset with the round.
+
+Open Operations and choose Global Leaderboard to see the top ten and your own statistics. Rank points determine placement, with lifetime kills and mission completions as tie breakers. Live multi-device verification remains pending scene publication.
 
 ## 9. HUD, UX and accessibility
 Approved image-front HUDs with transparent runtime-data windows, including Badge, Mission, Gear/Storage, Trader, Daily/Weekly Operations, Soldier Ranks, Soldier Loadout and Squad Operations. No overlapping labels, duplicate selected tabs or opaque rectangles behind dynamic data. Show clear weapon/ammo, health, shield, stamina, objectives, minimap and interaction prompts. Support mobile landscape and keyboard/controller-safe focus as available.

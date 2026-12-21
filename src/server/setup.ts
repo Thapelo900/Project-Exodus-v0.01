@@ -1,3 +1,5 @@
+import { openSave, queueSave, leaderboard, closeSave, Snapshot } from './cloud'
+import { archiveSites } from '../shared/pickupSites'
 import { clearEnemyDrop, coversPickup } from '../shared/pickupPlacement'
 import { EnemyMotion } from '../shared/enemyMotion'
 import { pacedDamage, resetPressure, RELOAD_MS } from '../shared/pacing'
@@ -72,6 +74,13 @@ import { BADGE_GEAR, completedMissionMask, completedPlaceMask, isInGameNight, mi
 import { GENERATED_MISSIONS } from '../shared/generatedMissions'
 
 type PersistedLoadout = {
+  materials?:number
+  deaths?:number
+  missionId?:string
+  missionComplete?:boolean
+  aura?:number
+  drone?:number
+  hologram?:number
   equippedWeapon: WeaponId
   ammoRifle: number
   ammoShotgun: number
@@ -135,14 +144,14 @@ const clientProgress = new Map<string, ClientProgress>()
 function sanitizeIds(value:any,max:number){return Array.isArray(value)?Array.from(new Set(value.map(Number).filter((n:number)=>Number.isInteger(n)&&n>=1&&n<=max))).slice(0,max):[]}
 function sanitizeProgress(value:any):ClientProgress{return {
   completedGeneratedMissions:sanitizeIds(value?.completedGeneratedMissions,100),
-  collectedMemoryIds:sanitizeIds(value?.collectedMemoryIds,100),
-  collectedDataRamIds:sanitizeIds(value?.collectedDataRamIds,100),
+  collectedMemoryIds:sanitizeIds(value?.collectedMemoryIds,10),
+  collectedDataRamIds:sanitizeIds(value?.collectedDataRamIds,14),
   missionAcceptedIndex:Math.max(-1,Math.min(99,Number.isInteger(Number(value?.missionAcceptedIndex))?Number(value.missionAcceptedIndex):-1)),
   missionMemoryFound:Math.max(0,Math.min(100,Math.floor(Number(value?.missionMemoryFound)||0))),
   missionDataRamFound:Math.max(0,Math.min(100,Math.floor(Number(value?.missionDataRamFound)||0)))
 }}
 function progressFromPersisted(p:PersistedLoadout):ClientProgress{return sanitizeProgress(p)}
-function sendProgress(address:string,p:ClientProgress){void room.send('progressLoaded',{payload:JSON.stringify(p)},{to:[address]})}
+function sendProgress(address:string,p:ClientProgress){void room.send('progressLoaded',{payload:JSON.stringify({...p,owner:address})},{to:[address]})}
 
 const players = new Map<string, Entity>()
 const bots = new Map<string, Entity>()
@@ -258,35 +267,48 @@ function pointToRayDistance(origin: Vector3, direction: Vector3, point: Vector3)
   return { distanceAlongRay, miss: Vector3.distance(point, closestPoint) }
 }
 
-async function loadPlayer(address: string, displayName: string) {
-  const persisted = (await Storage.player.get<PersistedLoadout>(address, 'project-exodus-loadout')) ?? defaultLoadout
-  clientProgress.set(address, progressFromPersisted(persisted))
-  const existing = players.get(address)
-  if (existing && PlayerState.getOrNull(existing)) {
-    const state = PlayerState.getMutable(existing)
-    state.displayName = displayName || state.displayName
-    state.joined = true
-    state.alive = true
-    resetPressure(state.playerId)
-    reloadUntil.delete(address)
-    state.hp = 100
-    state.shield = 50
-    state.stamina = 100
-    state.hunger = 100
-    state.thirst = 100
-    state.missionComplete = false
-    return existing
-  }
-
-  const entity = engine.addEntity()
-  PlayerState.create(entity, {
+const cosmetics=new Map<string,{drone:number,hologram:number}>()
+function syncGear(address:string){
+ void room.send('prestigeSync',{payload:JSON.stringify({playerId:address,...cosmetics.get(address),aura:serverAuraTier.get(address)??-1})},{to:[address]})
+}
+const loading=new Set<string>()
+const cancelled=new Set<string>()
+const guests=new Set<string>()
+const boardAt=new Map<string,number>()
+function blankOps():OpsRecord{return {rp:0,periods:{},kingKills:0,squadCompleted:0}}
+function initial():Snapshot{return {schema:1,loadout:{...defaultLoadout,materials:GAME.startingMaterials,deaths:0,...sanitizeProgress({})},ops:blankOps()}}
+async function legacy(address:string):Promise<Snapshot>{
+ const [old,ops]=await Promise.all([
+  Storage.player.get<PersistedLoadout>(address,'project-exodus-loadout',{fresh:true}),
+  Storage.player.get<OpsRecord>(address,'project-exodus-operations-v1',{fresh:true})])
+ if(old!==null&&(!old||!isWeaponId(old.equippedWeapon)||!Number.isInteger(old.lifetimeKills)))throw Error('Malformed legacy loadout')
+ if(ops!==null&&(!ops||!Number.isInteger(ops.rp)||!ops.periods))throw Error('Malformed legacy operations')
+ const fresh=initial()
+ return {schema:1,loadout:{...fresh.loadout,...old,...sanitizeProgress(old)},ops:{...fresh.ops,...ops}}
+}
+async function loadPlayer(address:string,displayName:string){
+  const avatar=getAvatar(address)
+  const id=avatar!==undefined?PlayerIdentityData.getOrNull(avatar):undefined
+  if(!id||normalizeAddress(id.address)!==address)throw Error('Missing server identity')
+  if(id.isGuest===false&&/^0x[0-9a-f]{40}$/.test(address))guests.delete(address)
+  else guests.add(address)
+  const snapshot=guests.has(address)?initial():(await openSave(address,()=>legacy(address))??initial())
+  if(cancelled.has(address)||getAvatar(address)!==avatar)throw Error('Player left')
+  const persisted:PersistedLoadout=snapshot.loadout
+  clientProgress.set(address,progressFromPersisted(persisted))
+  opsRecords.set(address,snapshot.ops)
+  cosmetics.set(address,{drone:persisted.drone??-1,hologram:persisted.hologram??-1})
+  serverAuraTier.set(address,persisted.aura??-1)
+  const existing=players.get(address)
+  const entity=existing??engine.addEntity()
+  PlayerState.createOrReplace(entity,{
     playerId: address,
     displayName: displayName || `Runner ${address.slice(2, 6)}`,
     hp: 100,
     shield: 50,
     kills: persisted.lifetimeKills ?? 0,
-    deaths: 0,
-    materials: GAME.startingMaterials,
+    deaths: persisted.deaths??0,
+    materials: persisted.materials??GAME.startingMaterials,
     equippedWeapon: isWeaponId(persisted.equippedWeapon) ? persisted.equippedWeapon : 'pulse-rifle',
     ammoRifle: Math.max(0, persisted.ammoRifle ?? defaultLoadout.ammoRifle),
     ammoShotgun: Math.max(0, persisted.ammoShotgun ?? defaultLoadout.ammoShotgun),
@@ -302,15 +324,15 @@ async function loadPlayer(address: string, displayName: string) {
     stamina: 100,
     hunger: 100,
     thirst: 100,
-    missionId: 'reach-city',
-    missionComplete: false,
+    missionId: persisted.missionId&&isMissionId(persisted.missionId)?persisted.missionId:'reach-city',
+    missionComplete: persisted.missionComplete??false,
     missionsCompleted: Math.max(0, persisted.missionsCompleted ?? 0),
     mutantKills: Math.max(0,persisted.mutantKills??0), droneKills: Math.max(0,persisted.droneKills??0), lootCollected: Math.max(0,persisted.lootCollected??0), explosivesUsed: Math.max(0,persisted.explosivesUsed??0), healingDone: Math.max(0,persisted.healingDone??0), medkitsUsed: Math.max(0,persisted.medkitsUsed??0), watersUsed: Math.max(0,persisted.watersUsed??0), tradesCompleted: Math.max(0,persisted.tradesCompleted??0), soloMissions: Math.max(0,persisted.soloMissions??0), coopMissions: Math.max(0,persisted.coopMissions??0),
     suppliesDelivered:Math.max(0,persisted.suppliesDelivered??0), outpostDefenses:Math.max(0,persisted.outpostDefenses??0), cleanSweeps:Math.max(0,persisted.cleanSweeps??0), locationsDiscovered:Math.max(0,persisted.locationsDiscovered??0), missionTypesMask:Math.max(0,persisted.missionTypesMask??0), noHitMissions:Math.max(0,persisted.noHitMissions??0), headshots:Math.max(0,persisted.headshots??0), legendaryLoot:Math.max(0,persisted.legendaryLoot??0), weaponsCollected:Math.max(0,persisted.weaponsCollected??0), ammoRoundsCollected:Math.max(0,persisted.ammoRoundsCollected??0), gearTypesMask:Math.max(0,persisted.gearTypesMask??0), badgeGearUsedMask:Math.max(0,persisted.badgeGearUsedMask??0), badgePlacesMask:Math.max(0,persisted.badgePlacesMask??0), explosiveKills:Math.max(0,persisted.explosiveKills??0), speedRuns:Math.max(0,persisted.speedRuns??0), nightMissions:Math.max(0,persisted.nightMissions??0), missionDamageTaken:0, missionStartedAt:Date.now(),
     joined: true,
     alive: true
   })
-  syncEntity(entity, [PlayerState.componentId])
+  if(!existing)syncEntity(entity, [PlayerState.componentId])
   players.set(address, entity)
   return entity
 }
@@ -319,10 +341,10 @@ async function savePlayer(address: string) {
   const entity = players.get(address)
   const state = entity ? PlayerState.getOrNull(entity) : undefined
   if (!state) return
-  const saved = await Storage.player.set<PersistedLoadout>(
-    address,
-    'project-exodus-loadout',
-    {
+  const ops=opsRecords.get(address), progress=clientProgress.get(address)
+  if(!ops||!progress||guests.has(address))return
+  const loadout:PersistedLoadout={
+      ...cosmetics.get(address),materials:state.materials,deaths:state.deaths,missionId:state.missionId,missionComplete:state.missionComplete,aura:serverAuraTier.get(address)??-1,
       equippedWeapon: isWeaponId(state.equippedWeapon) ? state.equippedWeapon : 'pulse-rifle',
       ammoRifle: state.ammoRifle,
       ammoShotgun: state.ammoShotgun,
@@ -337,11 +359,13 @@ async function savePlayer(address: string) {
       lifeCredits: state.lifeCredits,
       lifetimeKills: state.kills,
       missionsCompleted: state.missionsCompleted, mutantKills:state.mutantKills, droneKills:state.droneKills, lootCollected:state.lootCollected, explosivesUsed:state.explosivesUsed, healingDone:state.healingDone, medkitsUsed:state.medkitsUsed, watersUsed:state.watersUsed, tradesCompleted:state.tradesCompleted, soloMissions:state.soloMissions, coopMissions:state.coopMissions, suppliesDelivered:state.suppliesDelivered, outpostDefenses:state.outpostDefenses, cleanSweeps:state.cleanSweeps, locationsDiscovered:state.locationsDiscovered, missionTypesMask:state.missionTypesMask, noHitMissions:state.noHitMissions, headshots:state.headshots, legendaryLoot:state.legendaryLoot, weaponsCollected:state.weaponsCollected, ammoRoundsCollected:state.ammoRoundsCollected, gearTypesMask:state.gearTypesMask, badgeGearUsedMask:state.badgeGearUsedMask, badgePlacesMask:state.badgePlacesMask, explosiveKills:state.explosiveKills, speedRuns:state.speedRuns, nightMissions:state.nightMissions,
-      ...(clientProgress.get(address) ?? sanitizeProgress({}))
-    },
-    { skipIfUnchanged: true }
-  )
-  if (!saved) console.error(`[SERVER] Could not persist loadout for ${address}`)
+      ...progress
+  }
+  await queueSave(address,{schema:1,loadout,ops},()=>{
+    const stale=PlayerState.getMutableOrNull(entity!)
+    if(stale)stale.joined=false
+    sendResult(address,'join',false,'Save changed in another session. Rejoin to restore it.')
+  })
 }
 
 function sendResult(address: string, action: string, ok: boolean, detail: string) {
@@ -404,7 +428,7 @@ function resetPlayersForRound() {
     const mutable = PlayerState.getMutable(players.get(normalizeAddress(state.playerId))!)
     mutable.hp = 100
     mutable.shield = 50
-    mutable.materials = GAME.startingMaterials
+    // Materials belong to the persistent inventory.
     mutable.stamina = 100
     mutable.hunger = 100
     mutable.thirst = 100
@@ -718,6 +742,8 @@ function applyDamageToPlayer(targetAddress: string, damage: number, attackerAddr
     const attackerEntity = players.get(attackerAddress)
     const attacker = attackerEntity ? PlayerState.getMutableOrNull(attackerEntity) : undefined
     if (attacker && attackerAddress !== targetAddress) attacker.kills += 1
+    executeTask(()=>savePlayer(targetAddress))
+    if(attacker)executeTask(()=>savePlayer(attackerAddress))
     announce('eliminated', 'You were eliminated. Your loadout remains saved.', targetAddress)
   }
   return true
@@ -1059,6 +1085,7 @@ function collectNearbyLoot(requester:string,id:string) {
       const label = lootState.kind.replace('ammo-', '').replace('-', ' ')
       announce('loot', `Collected ${lootState.amount} ${label}`, address)
       loot.delete(lootId)
+      executeTask(()=>savePlayer(address))
       break
     }
   }
@@ -1375,6 +1402,11 @@ function serverSystem(dt: number) {
           if(state.mode==='coop-bots') player.coopMissions+=1
           player.cleanSweeps+=1
           const missionDef=missionForIndex(activeGeneratedMissionByPlayer.get(address) ?? -1)
+          const campaign=clientProgress.get(address)
+          if(campaign&&missionDef&&!campaign.completedGeneratedMissions.includes(missionDef.id)){
+            campaign.completedGeneratedMissions.push(missionDef.id)
+            sendProgress(address,campaign)
+          }
           if(missionDef){player.missionTypesMask |= completedMissionMask(missionDef); player.badgePlacesMask |= completedPlaceMask(missionDef)}
           if(mission===1) player.outpostDefenses+=1
           if(mission===7) player.suppliesDelivered+=10
@@ -1391,6 +1423,7 @@ function serverSystem(dt: number) {
         if (mission >= GAME.totalMissions) { finishRound(); return }
         state.threatLevel = mission + 1
         for(const [,entity] of players){const pl=PlayerState.getMutableOrNull(entity);if(pl?.joined)pl.missionStartedAt=now}
+        for(const [address,campaign] of clientProgress)activeGeneratedMissionByPlayer.set(address,campaign.missionAcceptedIndex)
         spawnMissionEnemies(state.threatLevel)
       }
     }
@@ -1487,8 +1520,7 @@ function getPeriod(address:string,type:string){const rec=opsRecords.get(address)
 function rankIndex(rp:number){let i=0;for(let n=0;n<RANKS.length;n++)if(rp>=RANKS[n][1])i=n;return i}
 function operationProgress(address:string,def:typeof OP_DEFS[number]){const period=getPeriod(address,def.type),current=metrics(address);return Math.min(def.goal,Math.max(0,(current[def.metric]??0)-(period.baseline[def.metric]??0)))}
 function sendOperations(address:string){const rec=opsRecords.get(address);if(!rec)return;const d=getPeriod(address,'daily'),w=getPeriod(address,'weekly');const ops=OP_DEFS.map(o=>({...o,progress:operationProgress(address,o),claimed:getPeriod(address,o.type).claimed.includes(o.id)}));const bonus=[{id:'d-bonus',type:'daily',name:'DAILY COMPLETION BONUS',goal:3,rp:50,progress:OP_DEFS.filter(o=>o.type==='daily'&&getPeriod(address,'daily').claimed.includes(o.id)).length,claimed:d.claimed.includes('d-bonus')},{id:'w-bonus',type:'weekly',name:'WEEKLY COMPLETION BONUS',goal:5,rp:200,progress:OP_DEFS.filter(o=>o.type==='weekly'&&getPeriod(address,'weekly').claimed.includes(o.id)).length,claimed:w.claimed.includes('w-bonus')}];const p=players.get(address);const st=p?PlayerState.getOrNull(p):undefined;void room.send('operationsState',{payload:JSON.stringify({rp:rec.rp,rank:rankIndex(rec.rp),ranks:RANKS,ops:[...ops,...bonus],dailyKey:periodKey('daily'),weeklyKey:periodKey('weekly'),stats:{kills:st?.kills??0,missions:st?.missionsCompleted??0,mutants:st?.mutantKills??0,drones:st?.droneKills??0}})},{to:[address]})}
-async function loadOperations(address:string){let rec:OpsRecord={rp:0,periods:{},kingKills:0,squadCompleted:0};try{const saved=await Storage.player.get<OpsRecord>(address,'project-exodus-operations-v1');if(saved&&typeof saved.rp==='number')rec={rp:Math.max(0,Math.floor(saved.rp)),periods:saved.periods||{},kingKills:saved.kingKills||0,squadCompleted:saved.squadCompleted||0}}catch(e){console.error('[OPS] Load failed',e)}opsRecords.set(address,rec);getPeriod(address,'daily');getPeriod(address,'weekly');sendOperations(address)}
-async function saveOperations(address:string){const rec=opsRecords.get(address);if(rec)await Storage.player.set(address,'project-exodus-operations-v1',rec)}
+async function saveOperations(address:string){await savePlayer(address)}
 function operationChanged(address:string){if(!opsRecords.has(address))return;sendOperations(address)}
 export function setupServer() {
   console.log('[SERVER] Project Exodus server booting')
@@ -1498,12 +1530,22 @@ export function setupServer() {
   room.onMessage('prestigeEquip', (data, context) => {
     if (!context?.from) return
     const address = normalizeAddress(context.from)
-    if (!players.has(address) || data?.slot !== 'aura') return
+    const gear=cosmetics.get(address)
+    if(!gear)return
+    if(data.slot==='drone'||data.slot==='hologram'){
+      const limits=data.slot==='drone'?[12000,36000,110000,150000]:[2700,55000,150000]
+      if(data.tier< -1||data.tier>=limits.length||(data.tier>=0&&(opsRecords.get(address)?.rp??0)<limits[data.tier]))return
+      gear[data.slot]=data.tier
+      executeTask(()=>savePlayer(address))
+      return
+    }
+    if(data.slot!=='aura')return
     const tier = Number(data?.tier)
     if (!Number.isInteger(tier) || tier < -1 || tier >= AURA_RP_REQUIREMENTS.length) return
     const earned = opsRecords.get(address)?.rp ?? 0
     if (tier >= 0 && earned < AURA_RP_REQUIREMENTS[tier]) return
     serverAuraTier.set(address, tier)
+    executeTask(()=>savePlayer(address))
   })
   room.onMessage('joinMatch', (data, context) => {
     if (!context) return
@@ -1514,11 +1556,29 @@ export function setupServer() {
     const difficulty = data.difficulty
     if (!players.has(address) && joinedPlayerCount() >= GAME.maxPlayers) return sendResult(address, 'join', false, 'Arena is full')
     executeTask(async () => {
-      await loadPlayer(address, data.displayName.slice(0, 32))
-      await loadOperations(address)
+      if(loading.has(address))return
+      const previous=players.get(address)
+      if(previous&&PlayerState.getOrNull(previous)?.joined){
+        sendProgress(address,clientProgress.get(address)!)
+        sendOperations(address)
+        syncGear(address)
+        return sendResult(address,'join',true,'Already connected')
+      }
+      loading.add(address)
+      cancelled.delete(address)
+      try{
+       if(previous)await savePlayer(address)
+       await loadPlayer(address,data.displayName.slice(0,32))
+      }catch{
+       if(!cancelled.has(address))sendResult(address,'join',false,'Save unavailable. Progress protected. Please reconnect.')
+       return
+      }finally{loading.delete(address)}
+      sendOperations(address)
+      syncGear(address)
+      void savePlayer(address)
       activeGeneratedMissionByPlayer.set(address,clientProgress.get(address)?.missionAcceptedIndex??-1)
       sendProgress(address, clientProgress.get(address) ?? sanitizeProgress({}))
-      sendResult(address, 'join', true, 'Loadout and campaign progress synchronized')
+      sendResult(address,'join',true,guests.has(address)?'Guest session. Progress is temporary.':'Cloud progress restored.')
       announce('joined', `${data.displayName || 'A runner'} entered the lobby`)
       startCountdown(mode, difficulty)
     })
@@ -1528,10 +1588,30 @@ export function setupServer() {
     if (!context) return
     const address = normalizeAddress(context.from)
     try {
-      const parsed = JSON.parse(data.payload || '{}')
-      clientProgress.set(address, sanitizeProgress(parsed))
-      // Snapshot selection only at the moment of acceptance; active wave remains assigned to the original mission.
-      if(!missionAdvanceAt) activeGeneratedMissionByPlayer.set(address, clientProgress.get(address)?.missionAcceptedIndex??-1)
+      if(data.payload.length>4096)return
+      const parsed=JSON.parse(data.payload)
+      const current=clientProgress.get(address),entity=players.get(address)
+      if(!current||!entity||!PlayerState.getOrNull(entity)?.joined||parsed.owner!==address)return
+      const requested=sanitizeProgress(parsed)
+      // Clients select a brief. Only server wave completion can add completed IDs.
+      if(requested.missionAcceptedIndex>=0&&requested.missionAcceptedIndex!==current.missionAcceptedIndex){
+        current.missionAcceptedIndex=requested.missionAcceptedIndex
+        current.missionMemoryFound=0;current.missionDataRamFound=0
+        if(!missionAdvanceAt)activeGeneratedMissionByPlayer.set(address,current.missionAcceptedIndex)
+      }
+      const brief=missionForIndex(current.missionAcceptedIndex>=0?current.missionAcceptedIndex:Math.max(0,MatchState.get(matchEntity).threatLevel-1))
+      const [mx,mz,rx,rz]=archiveSites[brief?.place??'outpost']
+      const pos=getPlayerPosition(address)
+      const near=(x:number,z:number)=>PlayerState.get(entity).alive&&!!pos&&Math.abs(pos.y-1.25)<4&&Math.hypot(pos.x-x,pos.z-z)<=3.5
+      const memory=Array.from({length:10},(_,i)=>i+1).find(n=>!current.collectedMemoryIds.includes(n)&&current.completedGeneratedMissions.length>=(n-1)*5)
+      const ram=Array.from({length:14},(_,i)=>i+1).find(n=>!current.collectedDataRamIds.includes(n))
+      if(memory&&requested.collectedMemoryIds.includes(memory)&&!current.missionMemoryFound&&near(mx,mz)){
+        current.collectedMemoryIds.push(memory);current.missionMemoryFound=1
+      }
+      if(ram&&requested.collectedDataRamIds.includes(ram)&&!current.missionDataRamFound&&near(rx,rz)){
+        current.collectedDataRamIds.push(ram);current.missionDataRamFound=1
+      }
+      sendProgress(address,current)
       executeTask(() => savePlayer(address))
     } catch {
       console.error(`[SERVER] Invalid progress payload from ${address}`)
@@ -1620,6 +1700,18 @@ export function setupServer() {
   // v84: Server-owned squads; independent from existing mission and badge progression.
   room.onMessage('operationsRequest',(data,context)=>{
     if(!context)return;const address=normalizeAddress(context.from);const rec=opsRecords.get(address);if(!rec)return;
+    const playerEntity=players.get(address)
+    if(!playerEntity||!PlayerState.getOrNull(playerEntity)?.joined)return
+    if(data.action==='board'){
+      if(Date.now()-(boardAt.get(address)??0)<1500)return
+      boardAt.set(address,Date.now())
+      executeTask(async()=>{
+        let board:any=null
+        try{await savePlayer(address);board=await leaderboard(address)}catch{}
+        void room.send('globalBoard',{payload:JSON.stringify({owner:address,board})},{to:[address]})
+      })
+      return
+    }
     if(data.action==='refresh'){sendOperations(address);return}
     if(data.action==='claimAll'){
       let total=0;const oldRank=rankIndex(rec.rp);
@@ -1723,11 +1815,12 @@ export function setupServer() {
     const address = normalizeAddress(context.from)
     const entity = players.get(address)
     const player = entity ? PlayerState.getMutableOrNull(entity) : undefined
-    if (!player || !isMissionId(data.missionId) || !isNear(address, 104, 101.75, 8)) return sendResult(address, 'mission', false, 'Use the Outpost mission board')
+    if (!player?.joined || !player.alive || !isMissionId(data.missionId) || !isNear(address, 104, 101.75, 8)) return sendResult(address, 'mission', false, 'Use the Outpost mission board')
     const nextMission = MISSION_ORDER[player.missionsCompleted % MISSION_ORDER.length]
     player.missionId = nextMission
     player.missionComplete = false
     player.missionDamageTaken=0; player.missionStartedAt=Date.now()
+    executeTask(()=>savePlayer(address))
     sendResult(address, 'mission', true, `${MISSIONS[nextMission].name} accepted`)
   })
 
@@ -1736,7 +1829,7 @@ export function setupServer() {
     const address = normalizeAddress(context.from)
     const entity = players.get(address)
     const player = entity ? PlayerState.getMutableOrNull(entity) : undefined
-    if (!player || !isMissionId(data.missionId) || player.missionId !== data.missionId || player.missionComplete) return
+    if (!player?.joined || !player.alive || !isMissionId(data.missionId) || player.missionId !== data.missionId || player.missionComplete) return
     const mission = MISSIONS[data.missionId]
     const target = LOCATIONS[mission.target]
     if (!isNear(address, target.x, target.z, 9)) return
@@ -1753,7 +1846,7 @@ export function setupServer() {
     const address = normalizeAddress(context.from)
     const entity = players.get(address)
     const player = entity ? PlayerState.getMutableOrNull(entity) : undefined
-    if (!player || !isNear(address, 105.5, 118.25, 7)) return sendResult(address, 'shop', false, 'Use the Outpost trader terminal')
+    if (!player?.joined || !player.alive || !isNear(address, 105.5, 118.25, 7)) return sendResult(address, 'shop', false, 'Use the Outpost trader terminal')
     const price = data.item === 'medkit' ? 6 : data.item === 'water' ? 3 : -1
     if (price < 0 || player.materials < price) return sendResult(address, 'shop', false, price < 0 ? 'Unknown supply' : 'Not enough materials')
     player.materials -= price
@@ -1761,6 +1854,7 @@ export function setupServer() {
     player.suppliesDelivered += 1
     if (data.item === 'medkit') player.medkits += 1
     else if (data.item === 'water') player.water += 1
+    executeTask(()=>savePlayer(address))
     sendResult(address, 'shop', true, `Purchased ${data.item.replace('-', ' ')}`)
   })
 
@@ -1779,6 +1873,7 @@ export function setupServer() {
   })
 
   onLeaveScene((userId) => {
+    cancelled.add(normalizeAddress(userId))
     const address = normalizeAddress(userId)
     const entity = players.get(address)
     const state = entity ? PlayerState.getMutableOrNull(entity) : undefined
@@ -1786,6 +1881,21 @@ export function setupServer() {
     executeTask(() => savePlayer(address))
   })
 
+  let elapsed=0
+  engine.addSystem(dt=>{
+    elapsed+=dt
+    if(elapsed<10)return
+    elapsed=0
+    for(const [address,entity] of players){
+      if(loading.has(address))continue
+      executeTask(async()=>{
+        await savePlayer(address)
+        if(cancelled.has(address)&&!loading.has(address)&&players.get(address)===entity&&!PlayerState.getOrNull(entity)?.joined){
+          closeSave(address)
+        }
+      })
+    }
+  })
   engine.addSystem(serverSystem)
   console.log('[SERVER] Project Exodus server ready')
 }

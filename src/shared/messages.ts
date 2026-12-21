@@ -13,6 +13,8 @@ export const ExodusMessages = {
   collectLoot: Schemas.Map({ lootId: Schemas.String }),
   useItem: Schemas.Map({ item: Schemas.String }),
   operationsRequest: Schemas.Map({ action: Schemas.String, id: Schemas.String }),
+  globalBoard: Schemas.Map({payload:Schemas.String}),
+  prestigeSync: Schemas.Map({payload:Schemas.String}),
   operationsState: Schemas.Map({ payload: Schemas.String }),
   squadAction: Schemas.Map({ action: Schemas.String, target: Schemas.String, capacity: Schemas.Int }),
   prestigeEquip: Schemas.Map({ slot: Schemas.String, tier: Schemas.Int }),

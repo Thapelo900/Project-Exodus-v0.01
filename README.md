@@ -4,6 +4,7 @@ Decentraland SDK 7 survival game by NoNameStudios. Choose Co-op Survival or PvP 
 
 - [Game design document](design/gdd.md)
 - [Build and verification notes](design/BUILD_STATUS.md)
+- [Cloud saves, leaderboard and admin recovery](tools/project-exodus-save/README.md)
 
 ## Local preview
 

@@ -41,16 +41,16 @@ function spawn(kind:'memory'|'ram',position:Vector3){
 function resetForMission(mission:number){
  nearby=undefined;archiveSlides.length=0
  for(const p of pickups){engine.removeEntity(p.aura);engine.removeEntity(p.entity)}
- pickups.length=0;clientState.memoryPickupActive=false;clientState.memoryPickupProgress=0;clientState.memoryPickupKind='';clientState.missionMemoryFound=0;clientState.missionDataRamFound=0
+ pickups.length=0;clientState.memoryPickupActive=false;clientState.memoryPickupProgress=0;clientState.memoryPickupKind='';if(clientState.localSolo){clientState.missionMemoryFound=0;clientState.missionDataRamFound=0}
  const generated=GENERATED_MISSIONS[Math.max(0,Math.min(99,clientState.missionAcceptedIndex>=0?clientState.missionAcceptedIndex:mission-1))]
  const [mx,mz,rx,rz]=archiveSites[generated?.place??'outpost']
  // Pack/RAM 01 are fixed Outpost discoveries on the first story mission. If missed, later eligible missions recover them.
  const first=generated?.id===1
  const completedCount=clientState.completedGeneratedMissions.size
  const nextMemory=Array.from({length:10},(_,i)=>i+1).find(id=>(id===1 || completedCount>=(id-1)*5)&&!clientState.collectedMemoryIds.has(id))
- const needMemory=nextMemory!==undefined
+ const needMemory=nextMemory!==undefined&&!clientState.missionMemoryFound
  const nextRam=Array.from({length:14},(_,i)=>i+1).find(id=>!clientState.collectedDataRamIds.has(id))
- const needRam=nextRam!==undefined
+ const needRam=nextRam!==undefined&&!clientState.missionDataRamFound
  if(needMemory)spawn('memory',Vector3.create(mx,1.25,mz))
  if(needRam)spawn('ram',Vector3.create(rx,1.25,rz))
  if(needMemory||needRam)notify(needMemory?`ARCHIVE OBJECTIVE — Memory Pack ${String(nextMemory).padStart(2,'0')} available${needRam?' + Data RAM discovery':''}`:(first?'OUTPOST STORY OBJECTIVE — recover Data RAM 01':'RECOVERY OBJECTIVE — Data RAM discovery available in this mission'),5)
@@ -59,6 +59,7 @@ function resetForMission(mission:number){
 export function setupMemoryCollectibles(){engine.addSystem((dt)=>{
  const m=currentMatch(),mission=Math.max(1,m?.threatLevel??1)
  const collectibleMission=clientState.missionAcceptedIndex>=0?clientState.missionAcceptedIndex+1:mission
+ if(!clientState.joined){spawnedMission=0;return}
  if(collectibleMission!==spawnedMission){spawnedMission=collectibleMission;resetForMission(collectibleMission)}
  const pt=Transform.getOrNull(engine.PlayerEntity);if(!pt)return
  if(clientState.memoryStoryOpen||clientState.dataStoryOpen){setArchiveLoadingSound('',false);clientState.memoryPickupActive=false;return}

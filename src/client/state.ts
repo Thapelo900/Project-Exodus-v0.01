@@ -33,6 +33,7 @@ export const clientState = {
   scopeToggled: false,
   shopOpen: false,
   missionTerminalOpen: false,
+  globalBoard: null as any,
   operationsData: null as any,
   operationsFeedback: '',
   operationsClaimPending: false,

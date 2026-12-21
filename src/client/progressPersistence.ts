@@ -29,7 +29,7 @@ export function campaignProgressPayload(){
 export function saveCampaignProgress(force=false){
   if(clientState.localSolo || !clientState.joined)return
   const owner=accountId()
-  if(!owner)return
+  if(!owner||owner!==activeOwner)return
   activeOwner=owner
   const payload=campaignProgressPayload()
   if(!force&&payload===lastPayload)return
@@ -65,7 +65,7 @@ export function setupCampaignPersistence(){
     const owner=accountId()
     if(activeOwner && owner && owner!==activeOwner){
       lastPayload=''
-      activeOwner=owner
+      activeOwner=''
       // Do not carry the previous account's archive state into a new login.
       clientState.completedGeneratedMissions=new Set()
       clientState.collectedMemoryIds=new Set()

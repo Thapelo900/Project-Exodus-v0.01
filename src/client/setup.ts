@@ -34,7 +34,7 @@ import { setupBombVisuals } from './bombVisuals'
 import { setupMemoryCollectibles } from './memoryCollectibles'
 import { setupCampaignPersistence, saveCampaignProgress } from './progressPersistence'
 import { setupDroneVisuals } from './droneVisuals'
-import { setupPrestige, prestigeShot } from './prestige'
+import { setupPrestige, prestigeShot, prestigeApplyServer } from './prestige'
 import { playReloadSound, playShotSound, playMutantAlertSound, setBattleMusic, setDroneFlightSound, setOutpostMusic, setRunningBreathing, playAfterRunningSound, playMutantAttackHitSound, playPlayerHurtSound } from './audio'
 import { setupTerrainFixes } from './terrainFixes'
 import { setupWaterEffects } from './waterEffects'
@@ -337,6 +337,13 @@ function clientInputSystem(dt: number) {
   inputCooldown = Math.max(0, inputCooldown - dt)
   const match = getMatchState()
   if (match) observeHeartbeat(match.heartbeat)
+  if(clientState.joined&&!clientState.localSolo&&!clientState.joining&&clientState.selectedMode&&isStateSyncronized()&&isServerAlive()&&!getLocalPlayerState()){
+    clientState.joined=false
+    clientState.joining=true
+    clientState.pendingMode=clientState.selectedMode
+    clientState.joinStartedAt=Date.now()
+    clientState.joinSentAt=0
+  }
   const camera = Transform.getOrNull(engine.CameraEntity)
   const avatar = Transform.getOrNull(engine.PlayerEntity)
   if (camera) {
@@ -493,6 +500,13 @@ export function setupClient() {
   room.onMessage('squadStatus', (data) => {
     try { const s=JSON.parse(data.payload);clientState.squadId=s.id||'';clientState.squadLeader=s.leader||'';clientState.squadName=s.name||'';clientState.squadLeaderName=s.leaderName||'';clientState.squadMemberNames=s.memberNames||[];clientState.squadMembers=s.members||[];clientState.squadCapacity=s.capacity||4;clientState.squadOperation=s.operation||'';clientState.squadProgress=s.progress||0;clientState.squadFeedback=s.id?'Squad updated successfully':'You are not in a squad' } catch {}
   })
+  room.onMessage('prestigeSync',data=>prestigeApplyServer(data.payload))
+  room.onMessage('globalBoard',data=>{
+    try{
+      const result=JSON.parse(data.payload)
+      if(result.owner===getPlayer()?.userId.toLowerCase())clientState.globalBoard=result.board??false
+    }catch{clientState.globalBoard=false}
+  })
   room.onMessage('operationsState', data => {try {clientState.operationsData=JSON.parse(data.payload);clientState.operationsClaimPending=false} catch {}})
   room.onMessage('serverEvent', (data) => {
     if(data.kind==='drone-alert'){clientState.droneAlert=data.text;clientState.droneAlertUntil=Date.now()+6500}
@@ -512,8 +526,7 @@ export function setupClient() {
       clientState.joined = true
       clientState.joining = false
       clientState.pendingMode = ''
-      notify('Saved loadout and campaign progress restored.', 3)
-      saveCampaignProgress(false)
+      // Wait for the owner-bound progressLoaded message before saving.
     } else if (data.action === 'join' && !data.ok) {
       clientState.joined = false
       clientState.joining = false

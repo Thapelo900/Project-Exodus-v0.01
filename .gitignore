@@ -13,3 +13,8 @@ yarn-error.log*
 
 .publish-list.json
 !package-lock.json
+
+.env*
+*.dpapi
+.dev.vars*
+.wrangler/
