@@ -12,6 +12,7 @@ export const clientState = {
   joinStartedAt: 0,
   joinAttempts: 0,
   joining: false,
+  connectionError: '',
   cinematicActive: false,
   cinematicMode: '' as GameMode | '',
   localSolo: false,

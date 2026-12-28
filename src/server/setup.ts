@@ -1224,14 +1224,22 @@ function updateBots(dt: number) {
   const now = Date.now()
   updateProjectiles(dt)
   processBackupCalls(now)
+  // Resolve avatar transforms once per AI tick, then reuse them across bots.
+  const targets = new Map<string, Vector3>()
+  for (const [avatar, identity] of engine.getEntitiesWith(PlayerIdentityData)) {
+    const address = normalizeAddress(identity.address)
+    if (!players.has(address)) continue
+    const position = Transform.getOrNull(avatar)?.position
+    if (position && !isInsideOutpost(position)) targets.set(address, position)
+  }
   for (const [entity, readonlyBot, readonlyTransform] of engine.getEntitiesWith(BotState, Transform)) {
     if (!readonlyBot.active) continue
     const bot = BotState.getMutable(entity), transform = Transform.getMutable(entity)
     let targetId = '', targetPosition: Vector3 | undefined, targetDistance = Number.POSITIVE_INFINITY
 
-    for (const [address, playerEntity] of players) {
-      const player = PlayerState.getOrNull(playerEntity), position = getPlayerPosition(address)
-      if (!player?.joined || !player.alive || !position || isInsideOutpost(position)) continue
+    for (const [address, position] of targets) {
+      const player = PlayerState.getOrNull(players.get(address)!)
+      if (!player?.joined || !player.alive) continue
       const distance = Math.hypot(transform.position.x-position.x,transform.position.z-position.z)
       const noise = playerNoise.get(address)
       const heard = !!noise && noise.until > now && Vector3.distance(transform.position, Vector3.create(noise.x, transform.position.y, noise.z)) <= noise.radius

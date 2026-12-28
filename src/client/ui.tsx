@@ -634,7 +634,6 @@ function welcomeScreen(){
 // Exact approved full-screen artwork; transparent interactive regions match its visible controls.
 // All coordinates use the 1672x941 artwork and scale uniformly in landscape.
 let menuSelectedMode: GameMode = 'coop-bots'
-let modeMenuLaunched = false
 let modeSettingsOpen = false
 let modeSettingsTab: 'gameplay' | 'audio' | 'video' | 'controls' | 'hud' = 'gameplay'
 let settingsCrosshair = true
@@ -669,7 +668,7 @@ function settingsMenu(){
  </UiEntity>
 }
 function lobby(){
- if(clientState.welcomeOpen||clientState.joining||clientState.joined||clientState.cinematicActive||modeMenuLaunched)return null
+ if(clientState.welcomeOpen||clientState.joining||clientState.joined||clientState.cinematicActive)return null
  return <UiEntity uiTransform={{positionType:'absolute',position:{left:0,top:0},width:'100%',height:'100%',zIndex:120,pointerFilter:'block'}} uiBackground={{texture:{src:clientState.isMobile?'Images/ui/exodus-modes-mobile-landscape.png':'Images/ui/exodus-modes-pc.png'},textureMode:'stretch'}}>
 
   {/* Selected mode: diffuse glow only, with no hard selection outline. */}
@@ -680,7 +679,8 @@ function lobby(){
   {/* Hotspots align with the approved landscape artwork; controls/instructions are display-only. */}
   {artHotspot(344,179,498,624,()=>{menuSelectedMode='coop-bots';clientState.selectedMode='coop-bots'})}
   {artHotspot(847,178,475,625,()=>{menuSelectedMode='pvp';clientState.selectedMode='pvp'})}
-  {artHotspot(515,790,650,102,()=>{modeMenuLaunched=true;requestJoin(menuSelectedMode)})}
+  {clientState.connectionError&&<Label value={clientState.connectionError} fontSize={22} textAlign="middle-center" color={Color4.White()} uiTransform={{positionType:'absolute',position:{left:0,top:'95%'},width:'100%',height:'5%',zIndex:150,pointerFilter:'none'}}/>}
+  {artHotspot(515,790,650,102,()=>requestJoin(menuSelectedMode))}
  </UiEntity>
 }
 
@@ -959,5 +959,5 @@ function squadPanel(){
 function fieldHelp(){
  return <Button value="HOW TO PLAY" fontSize={13} color={c.white} uiTransform={{positionType:'absolute',position:{left:18,top:66},width:163,height:42,zIndex:18}} uiBackground={panel} onMouseDown={()=>clientState.controlsOpen=true}/>
 }
-function hud(){if(clientState.welcomeOpen)return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{welcomeScreen()}</UiEntity>;if(clientState.cinematicActive)return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{cinematicOverlay()}</UiEntity>;if(!clientState.joined&&!clientState.joining)return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{lobby()}{soldierGuideDialog()}</UiEntity>;const active=!clientState.insideOutpost;return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{active&&clientState.isMobile&&fieldHelp()}{!active&&lobbyPanel()}{pickupPrompt()}{active&&compass()}{active&&bridgePrompt()}{minimap()}{active&&mission()}{active&&matchInfo()}{active&&mobilePanelFrames()}{active&&mobileRightStackFrame()}{active&&survival()}{active&&ammo()}{active&&quickbar()}{active&&!clientState.isMobile&&controls()}{active&&!clientState.aiming&&crosshair()}{!clientState.cinematicActive&&operationsHud()}{controlsOverlay()}{badgeCollection()}{memoryPickup()}{memoryStoryPopup()}{dataStoryPopup()}{missionCompleteBanner()}{active&&!clientState.isMobile&&build()}{active&&mobile()}{active&&enemyTarget()}{active&&droneAlert()}{active&&damageIndicator()}{inventory()}{shop()}{missionTerminal()}{squadPanel()}{insiRemotePanel()}{rankScreen()}{soldierLoadoutScreen()}{fullMap()}{note()}{!clientState.insideOutpost&&elimination()}{scopeOverlay()}{alphaTestLabel()}{mobilePanelClose()}{soldierGuideDialog()}</UiEntity>}
+function hud(){if(clientState.welcomeOpen)return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{welcomeScreen()}</UiEntity>;if(clientState.cinematicActive)return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{cinematicOverlay()}</UiEntity>;if(clientState.joining)return <UiEntity uiTransform={{width:'100%',height:'100%',justifyContent:'center',alignItems:'center',pointerFilter:'block'}} uiBackground={{color:Color4.create(0,0,0,.65)}}><Label value={clientState.joinAttempts?'Synchronizing with game server...':'Connecting to game server...'} fontSize={26} color={Color4.White()}/></UiEntity>;if(!clientState.joined)return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{lobby()}{soldierGuideDialog()}</UiEntity>;const active=!clientState.insideOutpost;return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{active&&clientState.isMobile&&fieldHelp()}{!active&&lobbyPanel()}{pickupPrompt()}{active&&compass()}{active&&bridgePrompt()}{minimap()}{active&&mission()}{active&&matchInfo()}{active&&mobilePanelFrames()}{active&&mobileRightStackFrame()}{active&&survival()}{active&&ammo()}{active&&quickbar()}{active&&!clientState.isMobile&&controls()}{active&&!clientState.aiming&&crosshair()}{!clientState.cinematicActive&&operationsHud()}{controlsOverlay()}{badgeCollection()}{memoryPickup()}{memoryStoryPopup()}{dataStoryPopup()}{missionCompleteBanner()}{active&&!clientState.isMobile&&build()}{active&&mobile()}{active&&enemyTarget()}{active&&droneAlert()}{active&&damageIndicator()}{inventory()}{shop()}{missionTerminal()}{squadPanel()}{insiRemotePanel()}{rankScreen()}{soldierLoadoutScreen()}{fullMap()}{note()}{!clientState.insideOutpost&&elimination()}{scopeOverlay()}{alphaTestLabel()}{mobilePanelClose()}{soldierGuideDialog()}</UiEntity>}
 export function setupUi(){ReactEcsRenderer.setUiRenderer(hud,{virtualWidth:1920,virtualHeight:1080,screenInset:'device'})}

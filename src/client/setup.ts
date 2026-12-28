@@ -50,7 +50,6 @@ import {
   buyLocalSupply,
   respawnLocalPlayer,
   selectLocalWeapon,
-  startLocalSolo,
   throwLocalBomb,
   useLocalItem
 } from './localSolo'
@@ -83,12 +82,7 @@ export function requestJoin(mode: GameMode) {
 }
 
 function beginJoinAfterCinematic(mode: GameMode) {
-  if (clientState.localSolo && mode === 'solo-bots') {
-    respawnLocalPlayer('rejoin')
-    clientState.joined = true
-    clientState.joining = false
-    return notify('New solo deployment started', 3)
-  }
+  clientState.connectionError = ''
   clientState.selectedMode = mode
   clientState.pendingMode = mode
   clientState.joining = true
@@ -132,7 +126,7 @@ function sendPendingJoin() {
   const mode = clientState.pendingMode
   clientState.joinSentAt = Date.now()
   clientState.joinAttempts += 1
-  void room.send('joinMatch', { mode, displayName: profile?.name || 'Exodus Runner', difficulty: clientState.difficulty })
+  void room.send('joinMatch', { mode, displayName: profile?.name || 'Exodus Runner', difficulty: clientState.difficulty }).catch(() => { /* Retry on the next send interval. */ })
 }
 
 function aimDirection() {
@@ -336,13 +330,14 @@ let arrivedAtLobby=false
 function clientInputSystem(dt: number) {
   inputCooldown = Math.max(0, inputCooldown - dt)
   const match = getMatchState()
-  if (match) observeHeartbeat(match.heartbeat)
-  if(clientState.joined&&!clientState.localSolo&&!clientState.joining&&clientState.selectedMode&&isStateSyncronized()&&isServerAlive()&&!getLocalPlayerState()){
+  if (match && !clientState.localSolo) observeHeartbeat(match.heartbeat)
+  if(clientState.joined&&!clientState.localSolo&&!clientState.joining&&clientState.selectedMode&&(!isServerAlive()||!isStateSyncronized()||!getLocalPlayerState())){
     clientState.joined=false
     clientState.joining=true
     clientState.pendingMode=clientState.selectedMode
     clientState.joinStartedAt=Date.now()
     clientState.joinSentAt=0
+    clientState.joinAttempts=0
   }
   const camera = Transform.getOrNull(engine.CameraEntity)
   const avatar = Transform.getOrNull(engine.PlayerEntity)
@@ -421,21 +416,16 @@ function clientInputSystem(dt: number) {
       clientState.pendingMode = ''
     }
   }
-  sendPendingJoin()
-  if (clientState.joining && clientState.joinStartedAt > 0) {
-    const waitingMs = Date.now() - clientState.joinStartedAt
-    if ((clientState.selectedMode === 'solo-bots' || clientState.selectedMode === 'coop-bots') && waitingMs >= 10000 && !isServerAlive()) {
-      startLocalSolo(clientState.difficulty)
-      clientState.localSolo = true
-      clientState.joined = true
+  if (clientState.joining) {
+    if (Date.now() - clientState.joinStartedAt >= 30000) {
       clientState.joining = false
       clientState.pendingMode = ''
-      notify('Offline solo gameplay started. Multiplayer CO-OP requires a server.', 6)
-    } else if (clientState.selectedMode !== 'solo-bots' && waitingMs >= 20000) {
-      clientState.joining = false
       clientState.selectedMode = ''
-      clientState.pendingMode = ''
-      notify('Multiplayer Server unavailable. Choose Solo to play locally.', 8)
+      clientState.connectionError = 'Server unavailable. Press Play to retry.'
+      PointerLock.createOrReplace(engine.CameraEntity, { isPointerLocked: false })
+    } else {
+      sendPendingJoin()
+      return
     }
   }
   if (clientState.notificationUntil > 0 && Date.now() >= clientState.notificationUntil) {
@@ -519,7 +509,7 @@ export function setupClient() {
     if(!local||data.playerId.toLowerCase()!==local)triggerAvatarWeaponFire(data.playerId)
   })
   room.onMessage('actionResult', (data) => {
-    if (data.action === 'join' && clientState.localSolo) return
+    if (data.action === 'join' && (!clientState.joining || !clientState.joinAttempts)) return
     if(data.action==='operations'){clientState.operationsFeedback=data.detail;clientState.operationsClaimPending=false;notify(data.detail,4)}
     if(data.action==='squad'){clientState.squadFeedback=data.detail; if(data.ok && /joined|created|accepted/i.test(data.detail))clientState.squadInvite=null}
     if (data.action === 'join' && data.ok) {
@@ -528,6 +518,8 @@ export function setupClient() {
       clientState.pendingMode = ''
       // Wait for the owner-bound progressLoaded message before saving.
     } else if (data.action === 'join' && !data.ok) {
+      clientState.connectionError = data.detail || 'Could not join. Press Play to retry.'
+      PointerLock.createOrReplace(engine.CameraEntity, { isPointerLocked: false })
       clientState.joined = false
       clientState.joining = false
       clientState.selectedMode = ''

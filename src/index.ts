@@ -1,9 +1,9 @@
 import './shared/messages'
 import './shared/schemas'
-import { isServer } from '@dcl/sdk/network'
+import { isServer } from '~system/EngineApi'
 
-export function main() {
-  if (isServer()) {
+export async function main() {
+  if ((await isServer({})).isServer) {
     return import('./server/setup').then(({ setupServer }) => setupServer())
   } else {
     return import('./client/setup').then(({ setupClient }) => setupClient())
