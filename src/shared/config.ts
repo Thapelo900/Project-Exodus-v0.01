@@ -1,5 +1,6 @@
+import {cityAt as occupiedPlot} from './metro'
 import { groundLoot, boxSites } from './pickupSites'
-import { islandAt } from './groundNavigation'
+import { islandAt, surfaceCm } from './groundNavigation'
 export const GAME = {
   arenaSize: 480,
   centerX: 240,
@@ -41,7 +42,7 @@ export function isInsideOutpost(position: { x: number; y: number; z: number }) {
 }
 
 export type WeaponId = 'pulse-rifle' | 'scattergun' | 'rail-pistol'
-export type BuildKind = 'wall' | 'ramp' | 'platform'
+export type BuildKind = 'wall' | 'ramp' | 'platform' | 'bench' | 'chair' | 'bed'
 export type GameMode = 'solo-bots' | 'coop-bots' | 'pvp' | 'pvp-bots'
 export type Difficulty = 'easy' | 'normal' | 'hard'
 export type EnemyVariant = 'standard-mutant' | 'berserker-mutant' | 'stalker-mutant' | 'infected-mutant' | 'king-mutant' | 'scout-drone' | 'attack-drone' | 'support-drone'
@@ -112,7 +113,7 @@ export const COMBAT_LAND_ZONES = [
   { name: 'The Plant', x: 270, z: 384, halfWidth: 14, halfDepth: 13 },
   { name: 'The Docks', x: 387, z: 285, halfWidth: 13, halfDepth: 13 },
   { name: 'Scavenger Camp', x: 384, z: 107, halfWidth: 13, halfDepth: 12 },
-  { name: 'The Beach', x: 360, z: 384, halfWidth: 12, halfDepth: 12 }
+  { name: 'The Beach', x: 331, z: 384, halfWidth: 12, halfDepth: 12 }
 ] as const
 
 export function isInsideCombatLand(position: { x: number; z: number }) {
@@ -122,6 +123,19 @@ export function isInsideCombatLand(position: { x: number; z: number }) {
   )
 }
 
+export function mutantSpawnPoint(index:number,u:number,v:number){
+ const zone=COMBAT_LAND_ZONES[index]
+ const x=zone.x+u*Math.max(3,zone.halfWidth-1.8)
+ const z=zone.z+v*Math.max(3,zone.halfDepth-1.8)
+ // Search dry ground with body clearance when a plot or water occupies the spawn.
+ for(let i=0;i<120;i++){
+  const radius=1.35*Math.sqrt(i)
+  const px=x+radius*Math.cos(i*2.4),pz=z+radius*Math.sin(i*2.4)
+  if(!islandAt(px,pz)||occupiedPlot(px,pz)||occupiedPlot(px-.55,pz)||occupiedPlot(px+.55,pz)||occupiedPlot(px,pz-.55)||occupiedPlot(px,pz+.55))continue
+  return {x:px,y:mutantSurfaceY({x:px,z:pz}),z:pz}
+ }
+ return {x:zone.x,y:mutantSurfaceY(zone),z:zone.z}
+}
 export const ENEMY_SPAWN_ZONES = COMBAT_LAND_ZONES.flatMap((zone, index) => [
   { x: zone.x, z: zone.z, family: 'mutant' as const, zoneIndex: index },
   // Offset drone anchors so a drone and mutant never begin on the exact same point.
@@ -130,13 +144,14 @@ export const ENEMY_SPAWN_ZONES = COMBAT_LAND_ZONES.flatMap((zone, index) => [
 
 // v75 mutant navigation surfaces. These match the authored/rebuilt bridge center-lines.
 export const MUTANT_BRIDGES = [
-  { a:{x:145,z:145}, b:{x:190,z:184} }, // Outpost -> City (mutants never enter Outpost)
-  { a:{x:240,z:126}, b:{x:240,z:165} }, // Arena -> City
-  { a:{x:337,z:145}, b:{x:293,z:182} }, // Camp -> City
-  { a:{x:142,z:282}, b:{x:187,z:246} }, // Ruins -> City
-  { a:{x:338,z:270}, b:{x:296,z:243} }, // Docks -> City
-  { a:{x:304,z:355}, b:{x:353,z:314} }, // Plant -> Docks
-  { a:{x:238,z:264}, b:{x:262,z:338} }  // City -> Plant
+  {a:{"x":146.51138,"z":146.30986},b:{"x":186.5629,"z":181.02118}}, // Outpost City
+  {a:{"x":240,"z":133},b:{"x":240,"z":151}}, // Arena City
+  {a:{"x":333.17319,"z":148.218},b:{"x":298.7319,"z":177.18}}, // Camp City
+  {a:{"x":158.39824,"z":268.8814},b:{"x":183.38605,"z":248.89116}}, // Ruins City
+  {a:{"x":332.11175,"z":266.2147},b:{"x":298.46461,"z":244.58439}}, // Docks City
+  {a:{"x":308.60162,"z":351.14966},b:{"x":341.5799,"z":323.55559}}, // Plant Docks
+  {a:{"x":243.24458,"z":280.17079},b:{"x":259.90383,"z":331.53682}}, // Plant City
+  {a:{"x":175,"z":380},b:{"x":203,"z":380}}, // Base Plant
 ] as const
 
 function segmentDistance2D(x:number,z:number,ax:number,az:number,bx:number,bz:number){
@@ -144,11 +159,15 @@ function segmentDistance2D(x:number,z:number,ax:number,az:number,bx:number,bz:nu
   const t=Math.max(0,Math.min(1,((x-ax)*dx+(z-az)*dz)/l2)),px=ax+t*dx,pz=az+t*dz
   return Math.hypot(x-px,z-pz)
 }
-// Road meshes extend ten metres past both authored endpoints.
+// Bridge endpoints are the deck lips at the surveyed shores.
 // Rail centres are 4.15 m from the axis. Keep bodies on the 6.8 m paved strip.
-const roads=MUTANT_BRIDGES.map(({a,b})=>{
+// End-specific slopes stop on level ground before the street setback.
+export function bridgeSlopeLength(index:number,end:number){
+ return index===1?(end<0?7.75:7.5):index===6?(end<0?8.25:8):3.5
+}
+const roads=MUTANT_BRIDGES.map(({a,b},index)=>{
  const length=Math.hypot(b.x-a.x,b.z-a.z)
- return {x:(a.x+b.x)/2,z:(a.z+b.z)/2,ux:(b.x-a.x)/length,uz:(b.z-a.z)/length,half:length/2+10}
+ return {index,x:(a.x+b.x)/2,z:(a.z+b.z)/2,ux:(b.x-a.x)/length,uz:(b.z-a.z)/length,half:length/2}
 })
 type GroundPoint={x:number,z:number}
 function roadAt(p:GroundPoint,extra=0){
@@ -157,6 +176,11 @@ function roadAt(p:GroundPoint,extra=0){
   if(Math.abs(dx)>r.half+extra+5||Math.abs(dz)>r.half+extra+5)continue
   if(Math.abs(dx*r.ux+dz*r.uz)<=r.half+extra&&Math.abs(dx*r.uz-dz*r.ux)<=4.04)return r
  }
+}
+// Protect the approach from both flanks, including airborne pursuit.
+export function protectedApproach(p:GroundPoint){
+ const r=roads[0],dx=p.x-r.x,dz=p.z-r.z
+ return dx*r.ux+dz*r.uz<0 && dx*r.ux+dz*r.uz>=-r.half-8 && Math.abs(dx*r.uz-dz*r.ux)<12
 }
 export function isOnMutantBridge(position:GroundPoint){return !!roadAt(position)}
 export function deckMotion(p:GroundPoint,d:GroundPoint,step:number){
@@ -191,23 +215,30 @@ export const MUTANT_ISLAND_GROUND = [
   { name:'Ruins Island', x:111, z:296, rx:42, rz:42 },
   { name:'Docks Island', x:387, z:285, rx:51, rz:46 },
   { name:'Plant Island', x:270, z:384, rx:48, rz:47 },
-  { name:'Beach Island', x:360, z:384, rx:43, rz:42 }
+  { name:'Beach Island', x:336, z:384, rx:31, rz:31 }
 ] as const
 export function isOnMutantIslandGround(position:{x:number;z:number}){
   return islandAt(position.x,position.z)
 }
 export function mutantSurfaceY(position:{x:number;z:number}){
-  // Normal mutants and Kings share exactly the same feet/root height on IslandTerrain.glb.
-  // The low level is used only after a mutant has actually left island/bridge ground and fallen into water.
-  // v143: measured from the live scene debug panel: IslandTerrain center = 1.3m, shoreline/water = 1.2m.
-  // IslandTerrain.glb is the only authoritative island floor for Mutants/Kings.
-  // v169: rebuilt bridge road top is ~2.18m. Keep mutant feet on the deck instead of island/water height.
-  if(isOnMutantBridge(position)) return 2.18
-  // Surface is at 0.63 m. Keep the torso partially submerged off land.
-  if(!isOnMutantIslandGround(position))return -.45
-  const island=MUTANT_ISLAND_GROUND.find(i=>{const dx=(position.x-i.x)/(i.rx*1.08),dz=(position.z-i.z)/(i.rz*1.08);return dx*dx+dz*dz<=1})
-  if(island){const radial=Math.min(1,Math.hypot((position.x-island.x)/island.rx,(position.z-island.z)/island.rz));return 1.30-.10*Math.max(0,(radial-.55)/.45)}
-  return 1.20
+  if(isOnMutantBridge(position))return 2.18
+  const {x,z}=position
+  const ramp=roadAt(position,8.25)
+  if(ramp){
+   const dx=x-ramp.x,dz=z-ramp.z
+   const axis=dx*ramp.ux+dz*ramp.uz
+   const t=Math.abs(axis)-ramp.half
+   const run=bridgeSlopeLength(ramp.index,axis)
+   if(t>=0&&t<=run&&Math.abs(dx*ramp.uz-dz*ramp.ux)<=3.4){
+    const end=Math.sign(axis)*(ramp.half+run)
+    const base=Math.max(108,surfaceCm(ramp.x+end*ramp.ux,ramp.z+end*ramp.uz))/100
+    return Math.max(surfaceCm(x,z)/100,2.18+(base-2.18)*t/run)
+   }
+  }
+  const floor=surfaceCm(x,z)
+  if(!floor)return isOnMutantIslandGround(position)?1.2:-.45
+  // Sample the stance width at ledges so the leading foot clears raised pads.
+  return Math.max(floor,surfaceCm(x-.23,z),surfaceCm(x+.23,z),surfaceCm(x,z-.23),surfaceCm(x,z+.23))/100+.025
 }
 function landIndex(p:{x:number;z:number}){return COMBAT_LAND_ZONES.findIndex(z=>Math.abs(p.x-z.x)<=z.halfWidth&&Math.abs(p.z-z.z)<=z.halfDepth)}
 export function mutantNavigationTarget(current:{x:number;z:number}, target:{x:number;z:number}){
@@ -239,7 +270,7 @@ export const LOCATIONS = {
   ruins: { name: 'The Ruins', x: 111, z: 296 },
   plant: { name: 'The Plant', x: 270, z: 384 },
   docks: { name: 'The Docks', x: 387, z: 285 },
-  beach: { name: 'The Beach', x: 360, z: 384 }
+  beach: { name: 'The Beach', x: 331, z: 384 }
 } as const
 
 export type LocationId = keyof typeof LOCATIONS
@@ -265,15 +296,8 @@ const bridgeTrail = (ax:number, az:number, bx:number, bz:number, count:number) =
   const dx=bx-ax, dz=bz-az, len=Math.max(1,Math.hypot(dx,dz))
   return {x:ax+dx*t+(-dz/len)*side, y:2.75, z:az+dz*t+(dx/len)*side}
 })
-export const BRIDGE_LOOT_SPAWNS = [
-  ...bridgeTrail(145,145,190,184,4),
-  ...bridgeTrail(240,126,240,165,4),
-  ...bridgeTrail(337,145,293,182,4),
-  ...bridgeTrail(142,282,187,246,4),
-  ...bridgeTrail(338,270,296,243,4),
-  ...bridgeTrail(304,355,353,314,4),
-  ...bridgeTrail(238,264,262,338,5)
-]
+export const BRIDGE_LOOT_SPAWNS = MUTANT_BRIDGES.slice(0,7).flatMap(({a,b},i)=>
+ bridgeTrail(a.x,a.z,b.x,b.z,i===6?5:4))
 
 // Shuffle the fixed safe positions deterministically so every new scene load feels scattered
 // without allowing two pickups to occupy the same location.
@@ -336,7 +360,7 @@ export function isWeaponId(value: string): value is WeaponId {
 }
 
 export function isBuildKind(value: string): value is BuildKind {
-  return value === 'wall' || value === 'ramp' || value === 'platform'
+  return value === 'wall' || value === 'ramp' || value === 'platform' || value==='bench' || value==='chair' || value==='bed'
 }
 
 export function isGameMode(value: string): value is GameMode {

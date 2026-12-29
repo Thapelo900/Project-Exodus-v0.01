@@ -2,23 +2,45 @@ import { Entity, GltfContainer, Material, MeshRenderer, Transform, engine } from
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { clientState, notify } from './state'
 import { saveCampaignProgress } from './progressPersistence'
+import { getLocalPlayerState } from './setup'
+import { crossesWall } from '../shared/groundNavigation'
 import { setStoryMusic, setArchiveLoadingSound } from './audio'
 import { MatchState } from '../shared/schemas'
 import { archiveSites } from '../shared/pickupSites'
 import { GENERATED_MISSIONS } from '../shared/generatedMissions'
 function currentMatch(){for(const [,m] of engine.getEntitiesWith(MatchState))return m;return undefined}
 
-type Pickup={entity:Entity,aura:Entity,kind:'memory'|'ram',position:Vector3,collected:boolean,startedAt:number,phase:number}
+type Pickup={entity:Entity,aura:Entity,kind:'memory'|'ram',position:Vector3,collected:boolean,phase:number}
 const pickups:Pickup[]=[]
 export function archiveMarkers(){return pickups.filter(p=>!p.collected)}
 export const archiveSlides:string[]=[]
-let nearby:Pickup|undefined
-export function availableArchive(){return nearby?.kind}
-export function startArchive(){
- if(!nearby||nearby.collected)return
- if(!nearby.startedAt){nearby.startedAt=Date.now();setArchiveLoadingSound(nearby.kind,true)}
-}
 let spawnedMission=0
+const archiveQueue:Pickup['kind'][]=[]
+let loadingSince=0
+function stopLoading(){
+ if(clientState.memoryPickupActive)setArchiveLoadingSound('',false)
+ loadingSince=0
+ clientState.memoryPickupActive=false
+ clientState.memoryPickupProgress=0
+ clientState.memoryPickupKind=''
+}
+function updateLoading(now:number){
+ const kind=archiveQueue[0]
+ if(!kind)return
+ if(!clientState.memoryPickupActive){
+  loadingSince=now
+  clientState.memoryPickupActive=true
+  clientState.memoryPickupKind=kind
+  setArchiveLoadingSound(kind,true)
+ }
+ clientState.memoryPickupProgress=Math.min(1,(now-loadingSince)/10000)
+ if(clientState.memoryPickupProgress<1)return
+ stopLoading()
+ archiveQueue.shift()
+ if(kind==='memory')clientState.memoryStoryOpen=true
+ else clientState.dataStoryOpen=true
+ setStoryMusic(true)
+}
 
 const MEMORY_MODEL='assets/Models/FINAL_Memory_Pack.glb'
 const RAM_MODEL='assets/Models/FINAL_Data_RAM.glb'
@@ -35,13 +57,13 @@ function spawn(kind:'memory'|'ram',position:Vector3){
  MeshRenderer.setSphere(aura)
  const color=kind==='memory'?Color4.fromHexString('#ff285cff'):Color4.fromHexString('#19cfffff')
  Material.setPbrMaterial(aura,{albedoColor:Color4.create(color.r,color.g,color.b,.10),emissiveColor:color,emissiveIntensity:4.5,metallic:.1,roughness:.25,transparencyMode:2})
- pickups.push({entity:e,aura,kind,position,collected:false,startedAt:0,phase:Math.random()*Math.PI*2})
+ pickups.push({entity:e,aura,kind,position,collected:false,phase:Math.random()*Math.PI*2})
 }
 
 function resetForMission(mission:number){
- nearby=undefined;archiveSlides.length=0
+ archiveSlides.length=0
  for(const p of pickups){engine.removeEntity(p.aura);engine.removeEntity(p.entity)}
- pickups.length=0;clientState.memoryPickupActive=false;clientState.memoryPickupProgress=0;clientState.memoryPickupKind='';if(clientState.localSolo){clientState.missionMemoryFound=0;clientState.missionDataRamFound=0}
+ pickups.length=0;if(clientState.localSolo){clientState.missionMemoryFound=0;clientState.missionDataRamFound=0}
  const generated=GENERATED_MISSIONS[Math.max(0,Math.min(99,clientState.missionAcceptedIndex>=0?clientState.missionAcceptedIndex:mission-1))]
  const [mx,mz,rx,rz]=archiveSites[generated?.place??'outpost']
  // Pack/RAM 01 are fixed Outpost discoveries on the first story mission. If missed, later eligible missions recover them.
@@ -59,10 +81,11 @@ function resetForMission(mission:number){
 export function setupMemoryCollectibles(){engine.addSystem((dt)=>{
  const m=currentMatch(),mission=Math.max(1,m?.threatLevel??1)
  const collectibleMission=clientState.missionAcceptedIndex>=0?clientState.missionAcceptedIndex+1:mission
- if(!clientState.joined){spawnedMission=0;return}
+ if(!clientState.joined){spawnedMission=0;archiveQueue.length=0;stopLoading();return}
  if(collectibleMission!==spawnedMission){spawnedMission=collectibleMission;resetForMission(collectibleMission)}
  const pt=Transform.getOrNull(engine.PlayerEntity);if(!pt)return
- if(clientState.memoryStoryOpen||clientState.dataStoryOpen){setArchiveLoadingSound('',false);clientState.memoryPickupActive=false;return}
+ if(!getLocalPlayerState()?.alive){stopLoading();return}
+ if(clientState.memoryStoryOpen||clientState.dataStoryOpen||clientState.mapOpen||clientState.controlsOpen||clientState.inventoryOpen||clientState.badgesOpen||clientState.shopOpen||clientState.missionTerminalOpen)return
  let active:Pickup|undefined
  const now=Date.now()
  for(const p of pickups){
@@ -80,27 +103,14 @@ export function setupMemoryCollectibles(){engine.addSystem((dt)=>{
   if(aura){const glow=1.22+Math.sin(t*4.0)*.16;aura.scale=Vector3.create(glow,glow,glow);aura.rotation=Quaternion.fromEulerDegrees(0,(now/8)%360,0)}
   // Pickup floats above terrain; compare ground-plane distance to avoid height-related misses.
   const dx=pt.position.x-p.position.x,dz=pt.position.z-p.position.z
-  if(dx*dx+dz*dz<=2.7*2.7 && Math.abs(pt.position.y-p.position.y)<4){active=p;break}
+  if(dx*dx+dz*dz<=2.7*2.7 && Math.abs(pt.position.y-p.position.y)<4&&!crossesWall(pt.position,p.position)){active=p;break}
  }
- nearby=active
- for(const p of pickups)if(p!==active)p.startedAt=0
- if(!active){for(const p of pickups)p.startedAt=0;setArchiveLoadingSound('',false);clientState.memoryPickupActive=false;clientState.memoryPickupProgress=0;clientState.memoryPickupKind='';return}
- if(!active.startedAt){clientState.memoryPickupActive=false;return}
- // v265: preserve the original 10-second archive loading sequence.
- // The Memory Pack / Data RAM story image opens only AFTER loading reaches 100%.
- const progress=Math.min(1,(now-active.startedAt)/10000)
- clientState.memoryPickupActive=true;clientState.memoryPickupKind=active.kind;clientState.memoryPickupProgress=progress
- const tr=Transform.getMutable(active.entity)
- const base=active.kind==='memory'?.48:.68
- const collectPulse=base*(1+progress*.38+Math.sin(now/75)*.08)
- tr.scale=Vector3.create(collectPulse,collectPulse,collectPulse)
- const aura=Transform.getMutableOrNull(active.aura)
- if(aura){const collectGlow=1.3+progress*1.15+Math.sin(now/65)*.18;aura.scale=Vector3.create(collectGlow,collectGlow,collectGlow)}
- if(progress>=1){
-  nearby=undefined;active.collected=true;setArchiveLoadingSound('',false);engine.removeEntity(active.aura);engine.removeEntity(active.entity)
-  clientState.memoryPickupActive=false;clientState.memoryPickupProgress=0
-  if(active.kind==='memory'){const completedCount=clientState.completedGeneratedMissions.size;const memoryId=Array.from({length:10},(_,i)=>i+1).find(id=>(id===1 || completedCount>=(id-1)*5)&&!clientState.collectedMemoryIds.has(id));if(memoryId!==undefined){clientState.collectedMemoryIds.add(memoryId);clientState.memoryPacksCollected=clientState.collectedMemoryIds.size;clientState.missionMemoryFound+=1;archiveSlides.push('Images/story/memory-packs/memory-pack-'+String(memoryId).padStart(2,'0')+'-01.jpg');clientState.memoryStoryIndex=memoryId;clientState.memoryStoryPage=0;clientState.memoryStoryOpen=true;setStoryMusic(true)}}else{const ramId=Array.from({length:14},(_,i)=>i+1).find(id=>!clientState.collectedDataRamIds.has(id));if(ramId!==undefined){clientState.collectedDataRamIds.add(ramId);clientState.dataRamsCollected=clientState.collectedDataRamIds.size;clientState.missionDataRamFound+=1;archiveSlides.push('Images/story/data-rams/data-ram-'+String(ramId).padStart(2,'0')+'-01.jpg');clientState.dataStoryIndex=ramId;clientState.dataStoryPage=0;clientState.dataStoryOpen=true;setStoryMusic(true)}}
+ if(active){
+  active.collected=true;engine.removeEntity(active.aura);engine.removeEntity(active.entity)
+
+  if(active.kind==='memory'){const completedCount=clientState.completedGeneratedMissions.size;const memoryId=Array.from({length:10},(_,i)=>i+1).find(id=>(id===1 || completedCount>=(id-1)*5)&&!clientState.collectedMemoryIds.has(id));if(memoryId!==undefined){clientState.collectedMemoryIds.add(memoryId);clientState.memoryPacksCollected=clientState.collectedMemoryIds.size;clientState.missionMemoryFound+=1;archiveSlides.push('Images/story/memory-packs/memory-pack-'+String(memoryId).padStart(2,'0')+'-01.jpg');clientState.memoryStoryIndex=memoryId;clientState.memoryStoryPage=0;archiveQueue.push('memory')}}else{const ramId=Array.from({length:14},(_,i)=>i+1).find(id=>!clientState.collectedDataRamIds.has(id));if(ramId!==undefined){clientState.collectedDataRamIds.add(ramId);clientState.dataRamsCollected=clientState.collectedDataRamIds.size;clientState.missionDataRamFound+=1;archiveSlides.push('Images/story/data-rams/data-ram-'+String(ramId).padStart(2,'0')+'-01.jpg');clientState.dataStoryIndex=ramId;clientState.dataStoryPage=0;archiveQueue.push('ram')}}
   saveCampaignProgress(true)
   notify(active.kind==='memory'?'MEMORY PACK COLLECTED +1':'DATA RAM COLLECTED +1',4)
  }
+ updateLoading(now)
 })}

@@ -924,17 +924,17 @@
   },
   "spawnPoints": [
     {
-      "name": "Outpost Safe Spawn â€” Badges / Mission",
+      "name": "Outpost - Teleport Pad",
       "default": true,
       "position": {
-        "x": 95.5,
+        "x": 96,
         "y": 1.6,
-        "z": 105.80000305175781
+        "z": 112
       },
       "cameraTarget": {
-        "x": 95.5,
-        "y": 2.5999999046325684,
-        "z": 113.05000305175781
+        "x": 96,
+        "y": 2.7,
+        "z": 108.5
       }
     }
   ],

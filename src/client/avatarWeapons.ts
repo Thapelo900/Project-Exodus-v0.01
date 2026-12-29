@@ -113,22 +113,56 @@ function setGunVisible(gun:WearableGun,visible:boolean){
 export function triggerAvatarWeaponFire(address:string){
   const key=address.toLowerCase(),gun=guns.get(key)
   if(!gun)return
-  gun.firingUntil=Date.now()+150
+  gun.firingUntil=Date.now()+210
+  animateGun(gun)
 }
 
 function animateGun(gun:WearableGun){
-  const firing=Date.now()<gun.firingUntil
+  const age=Math.max(0,Date.now()+210-gun.firingUntil)
+  const kick=Math.max(0,1-age/210)**2*(gun.weapon==='scattergun'?1.35:gun.weapon==='rail-pistol'?.75:1)
+  const flare=Math.max(0,1-age/(gun.weapon==='scattergun'?85:62))
   const root=Transform.getMutable(gun.root)
-  root.position=firing?Vector3.create(.02,-.505,.095):Vector3.create(.02,-.52,.115)
-  root.rotation=firing?Quaternion.fromEulerDegrees(-6,0,-8):Quaternion.fromEulerDegrees(4,0,-8)
-  Transform.getMutable(gun.muzzleFlash).scale=firing?Vector3.create(.16,.16,.22):Vector3.create(.001,.001,.001)
+  root.position=Vector3.create(.02,-.52+.015*kick,.115-.028*kick)
+  root.rotation=Quaternion.fromEulerDegrees(4-10*kick,0,-8-1.4*kick)
+  Transform.getMutable(gun.muzzleFlash).scale=Vector3.create(.14*flare,.14*flare,.32*flare)
 }
 
+const packs=new Map<string,{root:Entity,jets:Entity[],last:number,until:number}>()
+function wearPack(address:string,boostId:number){
+ let pack=packs.get(address)
+ if(!pack){
+  const root=engine.addEntity()
+  Transform.create(root)
+  AvatarAttach.create(root,{avatarId:address,anchorPointId:AvatarAnchorPointType.AAPT_SPINE2})
+  const body=engine.addEntity()
+  Transform.create(body,{parent:root,position:Vector3.create(0,-.36,-.24),scale:Vector3.create(.7,.7,.7)})
+  GltfContainer.create(body,{src:'assets/Models/YardJet.glb',visibleMeshesCollisionMask:0,invisibleMeshesCollisionMask:0})
+  const jets=[-1,1].map(side=>{
+   const e=gunPart(body,Vector3.create(.32*side,-.28,0),Vector3.Zero(),'#30deffff',true)
+   Material.setPbrMaterial(e,{emissiveColor:Color4.fromHexString('#3ddcffff'),emissiveIntensity:5})
+   return e
+  })
+  pack={root,jets,last:boostId,until:0}
+  packs.set(address,pack)
+ }
+ if(boostId!==pack.last){pack.last=boostId;pack.until=Date.now()+360}
+ for(const e of pack.jets)Transform.getMutable(e).scale=Date.now()<pack.until?Vector3.create(.12,.66,.12):Vector3.Zero()
+}
 export function setupAvatarWeapons(){
   engine.addSystem((dt)=>{
+    for(const gun of guns.values())if(gun.firingUntil){animateGun(gun);if(Date.now()>=gun.firingUntil)gun.firingUntil=0}
     elapsed+=dt;if(elapsed<.12)return;elapsed=0
     const localAddress=getPlayer()?.userId.toLowerCase()??'',present=new Set<string>()
 
+    const equipped=new Set<string>()
+    for(const [,p] of engine.getEntitiesWith(PlayerState)){
+      if(!p.jetpack||!p.alive||!p.joined)continue
+      const id=p.playerId.toLowerCase()
+      if(id===localAddress&&CameraMode.getOrNull(engine.CameraEntity)?.mode!==CameraType.CT_THIRD_PERSON)continue
+      wearPack(id,p.boostId)
+      equipped.add(id)
+    }
+    for(const [id,pack] of packs)if(!equipped.has(id)){engine.removeEntityWithChildren(pack.root);packs.delete(id)}
     // Remote avatars: only the right-hand world weapon is rendered. The FPS hands/viewmodel
     // lives in viewmodel.ts and is never replicated or attached to another avatar.
     for(const[avatarEntity,identity]of engine.getEntitiesWith(PlayerIdentityData)){
@@ -152,7 +186,7 @@ export function setupAvatarWeapons(){
         present.add(localAddress)
         const gun=guns.get(localAddress)??createGun(localAddress)
         const cameraMode=CameraMode.getOrNull(engine.CameraEntity)?.mode
-        const thirdPerson=clientState.insideOutpost && (clientState.mobileThirdPerson || cameraMode===CameraType.CT_THIRD_PERSON || cameraMode===undefined)
+        const thirdPerson=cameraMode===CameraType.CT_THIRD_PERSON || (clientState.insideOutpost && (clientState.mobileThirdPerson || cameraMode===undefined))
         setGunVisible(gun,(state?.alive ?? true)&&thirdPerson)
         const weapon=(state?.equippedWeapon==='scattergun'||state?.equippedWeapon==='rail-pistol'?state.equippedWeapon:'pulse-rifle') as WeaponId
         applyWeaponModel(gun,weapon)

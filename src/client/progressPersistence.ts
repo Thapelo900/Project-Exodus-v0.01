@@ -55,7 +55,9 @@ export function setupCampaignPersistence(){
       clientState.collectedDataRamIds=new Set(Array.isArray(p.collectedDataRamIds)?p.collectedDataRamIds.map(Number):[])
       clientState.memoryPacksCollected=clientState.collectedMemoryIds.size
       clientState.dataRamsCollected=clientState.collectedDataRamIds.size
+      const previousMission=clientState.missionAcceptedIndex
       clientState.missionAcceptedIndex=Math.max(-1,Math.min(99,Number(p.missionAcceptedIndex??-1)))
+      if(previousMission!==clientState.missionAcceptedIndex)clientState.missionTerminalSelected=Math.max(0,clientState.missionAcceptedIndex)
       clientState.missionMemoryFound=Math.max(0,Number(p.missionMemoryFound??0))
       clientState.missionDataRamFound=Math.max(0,Number(p.missionDataRamFound??0))
       lastPayload=campaignProgressPayload()

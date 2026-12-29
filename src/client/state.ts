@@ -11,6 +11,7 @@ export const clientState = {
   joinSentAt: 0,
   joinStartedAt: 0,
   joinAttempts: 0,
+  quickPressed:0,quickPressedUntil:0,
   joining: false,
   connectionError: '',
   cinematicActive: false,

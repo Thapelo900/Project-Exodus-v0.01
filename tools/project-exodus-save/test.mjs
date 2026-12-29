@@ -84,7 +84,7 @@ console.log('PASS SQLite, authentication, migration, isolation, duplicate/reorde
 // Exercise the compiled Decentraland room with mocked transport and SDK storage.
 const code=readFileSync('bin/exodus.js','utf8').split('//# sourceMappingURL')[0]
 const roomWallet='0x'+'3'.repeat(40)
-const svc=new Proxy({},{get:()=>async()=>({data:{userId:roomWallet},platform:'desktop',incomingMessages:[],events:[],isServer:true})})
+const svc=new Proxy({},{get:()=>async()=>({realmInfo:{isPreview:false},data:{userId:roomWallet},platform:'desktop',incomingMessages:[],events:[],isServer:true})})
 const legacy=new Map([['project-exodus-loadout',{...state.loadout,lifetimeKills:9}],['project-exodus-operations-v1',state.ops]])
 const transport={EnvVar:sdk.EnvVar,Storage:{player:{get:async(w,k)=>legacy.get(k)??null,set:async(w,k,v)=>{legacy.set(k,v);return true}}}}
 const boot=new Function('require','module','exports','fetch','transport','address',code+`
@@ -99,7 +99,7 @@ room={onMessage:(name,f)=>received[name]=f,send:async(name,d)=>sent.push([name,d
 executeTask=fn=>fn()
 protectAuthoritativeState=()=>{}
 setupServer()
-let testRoomEntity;return {loadPlayer:async(...args)=>{testRoomEntity=await loadPlayer(...args)},savePlayer,sendProgress,clientProgress,opsRecords,received,sent,player:()=>PlayerState.getMutable(testRoomEntity)}
+let testRoomEntity;return {partsByPlayer,loadPlayer:async(...args)=>{testRoomEntity=await loadPlayer(...args)},savePlayer,sendProgress,clientProgress,opsRecords,received,sent,player:()=>PlayerState.getMutable(testRoomEntity)}
 `)
 function roomInstance(){
  const mod={exports:{}}
@@ -109,6 +109,10 @@ const roomA=roomInstance()
 await roomA.loadPlayer(roomWallet,'Test')
 assert.equal(roomA.player().kills,9)
 roomA.player().materials=123
+roomA.player().buildStock=17
+roomA.player().jetpack=true
+roomA.player().gas=40
+roomA.partsByPlayer.set(roomWallet,{'1':['2','4','12']})
 roomA.sendProgress(roomWallet,roomA.clientProgress.get(roomWallet))
 assert.equal(JSON.parse(roomA.sent.at(-1)[1].payload).owner,roomWallet)
 roomA.received.saveProgress({payload:JSON.stringify({owner:wallet,completedGeneratedMissions:[99]})},{from:roomWallet})
@@ -119,5 +123,10 @@ await roomA.savePlayer(roomWallet)
 const roomB=roomInstance()
 await roomB.loadPlayer(roomWallet,'Test')
 assert.equal(roomB.player().materials,123)
+assert.equal(roomB.player().buildStock,17)
+assert.deepEqual(roomB.partsByPlayer.get(roomWallet),{'1':['2','4','12']})
+assert.equal(roomB.player().gas,40)
+assert.equal(roomB.player().jetpack,true)
+console.log('PASS cross-room building balance, mission claims, jetpack and fuel')
 assert.equal(roomB.player().kills,9)
 console.log('PASS compiled room migration, inventory restore, wallet ownership, forged claim rejection')

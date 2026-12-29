@@ -27,7 +27,7 @@ async function report() {
     for (const rank of ranks) refs.push('Images/ui/soldier-ranks/'+rank+suffix+'-icon.png')
     for (let n=1; n<=30; n++) refs.push('Images/badges/badge-'+String(n).padStart(2,'0')+suffix+'.png')
   }
-  for (const terminal of ['mission','gear','trader','badge']) refs.push('assets/Models/exodus-terminal-'+terminal+'.glb')
+  for (const terminal of ['MissionDesk','GearDesk','TraderDesk','BadgeDesk','Arrival']) refs.push('assets/Models/Metro/'+terminal+'.glb')
   const names = new Set(current.map(s=>s.toLowerCase()))
   const missing = [...new Set(refs.filter(x=>!names.has(x.toLowerCase())))]
   console.log('Missing required paths',missing)

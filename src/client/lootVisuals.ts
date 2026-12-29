@@ -1,8 +1,8 @@
-import { Billboard, BillboardMode, Entity, Material, MaterialTransparencyMode, MeshRenderer, Transform, engine } from '@dcl/sdk/ecs'
+import { GltfContainer, TextShape, Billboard, BillboardMode, Entity, Material, MaterialTransparencyMode, MeshRenderer, Transform, engine } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { LootState } from '../shared/schemas'
 
-type LootVisual = { root:Entity; icon:Entity; lastPosition:Vector3; phase:'idle'|'pickup'; age:number; seed:number }
+type LootVisual = { root:Entity; label?:Entity; icon:Entity; lastPosition:Vector3; phase:'idle'|'pickup'; age:number; seed:number }
 const visuals = new Map<string, LootVisual>()
 
 const styleFor = (kind:string) => {
@@ -17,31 +17,56 @@ const styleFor = (kind:string) => {
   return {image:'images/loot-ammo.png',color:'#ff9d26ff'}
 }
 
+function crate(kind:string){
+ return kind==='build-kit'?'assets/Models/YardKit.glb':kind==='jetpack'?'assets/Models/YardJet.glb':kind==='gas'?'assets/Models/YardGas.glb':''
+}
 function createVisual(parent:Entity,kind:string,amount:number,position:Vector3):LootVisual{
   // Hide any authored placeholder pickup mesh (the old white/grey box). The pickup is represented only by its icon.
   MeshRenderer.deleteFrom(parent)
   const style=styleFor(kind),glow=Color4.fromHexString(style.color)
   const root=engine.addEntity();Transform.create(root,{position:Vector3.create(0,.42,0),parent})
-  // Pickup presentation is intentionally image-only: no box, ring, halo or text block.
+
+  const model=crate(kind)
+  if(model){
+    const icon=engine.addEntity()
+    Transform.create(icon,{parent:root})
+    GltfContainer.create(icon,{src:model,visibleMeshesCollisionMask:0,invisibleMeshesCollisionMask:0})
+    return {root,icon,lastPosition:Vector3.clone(position),phase:'idle',age:0,seed:Math.random()*10}
+  }
   const icon=engine.addEntity();Transform.create(icon,{position:Vector3.create(0,.34,0),scale:Vector3.create(1.9,1.9,1),rotation:Quaternion.fromEulerDegrees(0,180,0),parent:root});MeshRenderer.setPlane(icon);Billboard.create(icon,{billboardMode:BillboardMode.BM_Y})
   const texture=Material.Texture.Common({src:style.image})
   Material.setPbrMaterial(icon,{texture,emissiveTexture:texture,emissiveColor:glow,emissiveIntensity:1.8,roughness:.35,metallic:0,transparencyMode:MaterialTransparencyMode.MTM_ALPHA_BLEND})
   return {root,icon,lastPosition:Vector3.clone(position),phase:'idle',age:0,seed:Math.random()*10}
 }
 
-function destroyVisual(visual:LootVisual){engine.removeEntity(visual.icon);engine.removeEntity(visual.root)}
+function ammoLabel(v:LootVisual,kind:string,amount:number,visible:boolean){
+  if(!kind.startsWith('ammo-')&&!crate(kind))return
+  if(!visible){
+    if(v.label!==undefined){engine.removeEntity(v.label);v.label=undefined}
+    return
+  }
+  if(v.label!==undefined)return
+  const label=v.label=engine.addEntity()
+  Transform.create(label,{parent:v.root,position:Vector3.create(0,1.48,0)})
+  Billboard.create(label,{billboardMode:BillboardMode.BM_Y})
+  TextShape.create(label,{text:kind==='build-kit'?'BUILD KIT +1':kind==='gas'?'JET FUEL +40':kind==='jetpack'?'JETPACK':kind.slice(5).toUpperCase()+' AMMO  +'+amount,fontSize:2.5,textColor:Color4.White(),outlineColor:Color4.Black(),outlineWidth:.22})
+}
 
-function lootVisualSystem(dt:number){
+function destroyVisual(visual:LootVisual){if(visual.label!==undefined)engine.removeEntity(visual.label);engine.removeEntity(visual.icon);engine.removeEntity(visual.root)}
+
+function lootVisualSystem(dt:number,eligible:(kind:string,id:string)=>boolean){
   const seen=new Set<string>(),now=Date.now()/1000
   const player=Transform.getOrNull(engine.PlayerEntity)?.position
   for(const[entity,loot,transform]of engine.getEntitiesWith(LootState,Transform)){
     if(player&&loot.active&&(transform.position.x-player.x)**2+(transform.position.z-player.z)**2>85**2)continue
+    if(!eligible(loot.kind,loot.lootId))continue
     seen.add(loot.lootId)
     let visual=visuals.get(loot.lootId)
     if(!visual&&loot.active){visual=createVisual(entity,loot.kind,loot.amount,transform.position);visuals.set(loot.lootId,visual)}
     if(!visual)continue
+    ammoLabel(visual,loot.kind,loot.amount,!!player&&loot.active&&Vector3.distanceSquared(player,transform.position)<18*18)
     if(loot.active&&player&&(transform.position.x-player.x)**2+(transform.position.z-player.z)**2>32**2)continue
-    if(loot.active){visual.lastPosition=Vector3.clone(transform.position);const t=Transform.getMutable(visual.root),pulse=1+Math.sin(now*4+visual.seed)*.06;t.position.y=.45+Math.sin(now*2.6+visual.seed)*.16;t.rotation=Quaternion.fromEulerDegrees(0,now*42+visual.seed*20,0);const glitch=Math.sin(now*19+visual.seed)>.93?1.16:1;Transform.getMutable(visual.icon).scale=Vector3.create(1.65*glitch,1.65/glitch,1)}
+    if(loot.active){visual.lastPosition=Vector3.clone(transform.position);const t=Transform.getMutable(visual.root),pulse=1+Math.sin(now*4+visual.seed)*.06;t.position.y=.45+Math.sin(now*2.6+visual.seed)*.16;t.rotation=Quaternion.fromEulerDegrees(0,now*42+visual.seed*20,0);const glitch=Math.sin(now*19+visual.seed)>.93?1.16:1;if(!crate(loot.kind))Transform.getMutable(visual.icon).scale=Vector3.create(1.65*glitch,1.65/glitch,1)}
     else if(visual.phase==='idle'){visual.phase='pickup';visual.age=0;const t=Transform.getMutable(visual.root);t.parent=engine.RootEntity;t.position=Vector3.add(visual.lastPosition,Vector3.create(0,.5,0))}
   }
   for(const[id,visual]of visuals){
@@ -50,4 +75,4 @@ function lootVisualSystem(dt:number){
   }
 }
 
-export function setupLootVisuals(){engine.addSystem(lootVisualSystem)}
+export function setupLootVisuals(filter:()=>(kind:string,id:string)=>boolean){engine.addSystem(dt=>lootVisualSystem(dt,filter()))}

@@ -63,3 +63,14 @@ export function setArchiveLoadingSound(kind:'memory'|'ram'|'',on:boolean){
 }
 export function playMutantAttackHitSound(){play(A+'mutant-attack-hit.mp3',.76)}
 export function playPlayerHurtSound(){play(A+'player-hurt.mp3',.82)}
+
+let wind:Entity|undefined
+export function windAmbience(on:boolean){
+ if(!wind&&!on)return
+ wind=make(wind,'assets/Audio/User/district-wind.mp3')
+ const source=AudioSource.getMutable(wind)
+ if(source.playing===on)return
+ source.loop=true
+ source.volume=.42
+ source.playing=on
+}

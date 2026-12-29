@@ -1,7 +1,18 @@
+import { TargetVitals } from './enemyHealth'
+import { hitZone, wallDistance } from '../shared/ballistics'
+import { cityRay } from '../shared/metro'
+import { isInsideOutpost } from '../shared/config'
+import { updateDeathCam } from './deathCam'
+import { windAmbience } from './audio'
+import { Physics } from '@dcl/sdk/ecs'
+import { blueprint } from '../shared/construction'
+import { Material, MeshRenderer, MaterialTransparencyMode } from '@dcl/sdk/ecs'
+import { Quaternion, Color4 } from '@dcl/sdk/math'
+import { aimAtZone, predictShot, tracer, impact, setupBallistics } from './ballistics'
+import { setupSlamWarnings } from './slamWarnings'
 import { RELOAD_MS } from '../shared/pacing'
 import { LootState } from '../shared/schemas'
 import { crossesWall } from '../shared/groundNavigation'
-import { availableArchive,startArchive } from './memoryCollectibles'
 import { takeLocalLoot } from './localSolo'
 import {
   AvatarMask,
@@ -38,7 +49,7 @@ import { setupPrestige, prestigeShot, prestigeApplyServer } from './prestige'
 import { playReloadSound, playShotSound, playMutantAlertSound, setBattleMusic, setDroneFlightSound, setOutpostMusic, setRunningBreathing, playAfterRunningSound, playMutantAttackHitSound, playPlayerHurtSound } from './audio'
 import { setupTerrainFixes } from './terrainFixes'
 import { setupWaterEffects } from './waterEffects'
-import { setupBadgeTerminal } from './badgeTerminal'
+
 import { isCinematicActive, setupIntroCinematic, startIntroCinematic } from './cinematic'
 import {
   deployLocalBuild,
@@ -76,12 +87,15 @@ export function getMatchState() {
   return undefined
 }
 
+let introFinished = false
 export function requestJoin(mode: GameMode) {
-  if (isCinematicActive()) return
+  if (isCinematicActive() || clientState.joined || clientState.joining) return
+  if (introFinished) return beginJoinAfterCinematic(mode)
   startIntroCinematic(mode, beginJoinAfterCinematic)
 }
 
 function beginJoinAfterCinematic(mode: GameMode) {
+  introFinished = true
   clientState.connectionError = ''
   clientState.selectedMode = mode
   clientState.pendingMode = mode
@@ -103,8 +117,8 @@ export function selectDifficulty(difficulty: Difficulty) {
 
 function moveToOutpost() {
   void movePlayerTo({
-    newRelativePosition: Vector3.create(97.75, 1.6, 107.2),
-    cameraTarget: Vector3.create(97.75, 2.5, 102.125)
+    newRelativePosition: Vector3.create(96, 1.6, 112),
+    cameraTarget: Vector3.create(96, 2.7, 108.5)
   })
 }
 
@@ -119,6 +133,7 @@ export function requestRespawn(choice: 'continue' | 'rejoin' | 'outpost') {
   void room.send('respawnPlayer', { choice })
 }
 
+const sceneSession=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)
 function sendPendingJoin() {
   if (!clientState.joining || !clientState.pendingMode || !isStateSyncronized() || !isServerAlive()) return
   if (Date.now() - clientState.joinSentAt < 2000) return
@@ -126,7 +141,7 @@ function sendPendingJoin() {
   const mode = clientState.pendingMode
   clientState.joinSentAt = Date.now()
   clientState.joinAttempts += 1
-  void room.send('joinMatch', { mode, displayName: profile?.name || 'Exodus Runner', difficulty: clientState.difficulty }).catch(() => { /* Retry on the next send interval. */ })
+  void room.send('joinMatch', { sceneSession,mode, displayName: profile?.name || 'Exodus Runner', difficulty: clientState.difficulty }).catch(() => { /* Retry on the next send interval. */ })
 }
 
 function aimDirection() {
@@ -136,18 +151,27 @@ function aimDirection() {
   return camera ? Vector3.rotate(Vector3.Forward(), camera.rotation) : Vector3.Forward()
 }
 
+const targetVitals=new TargetVitals()
 function updateThreatHud() {
   const camera = Transform.getOrNull(engine.CameraEntity), player = getLocalPlayerState(), now = Date.now()
-  if (!camera) return
+  clientState.enemyTargetName=''
+  clientState.enemyTargetHp=clientState.enemyTargetMaxHp=0
+  if (!camera||!player?.alive||clientState.insideOutpost){targetVitals.reset();return}
   const forward = Vector3.normalize(Vector3.rotate(Vector3.Forward(), camera.rotation))
-  let best: { name:string; hp:number; maxHp:number; score:number } | undefined
+  const axis=aimDirection(),id=targetVitals.recentId(now)
+  let aimed:ReturnType<typeof BotState.get>|undefined,recent:typeof aimed
+  let limit=90
   let nearest: Vector3 | undefined, nearestDistance = Number.POSITIVE_INFINITY
   for (const [, bot, transform] of engine.getEntitiesWith(BotState, Transform)) {
+    if(bot.botId===id)recent=bot
     if (!bot.active || bot.hp <= 0) continue
-    const relative=Vector3.subtract(transform.position,camera.position),distance=Vector3.length(relative),alignment=Vector3.dot(Vector3.normalize(relative),forward)
+    const distance=Vector3.distance(transform.position,camera.position)
     if(distance<nearestDistance){nearestDistance=distance;nearest=transform.position}
-    if(distance<140&&alignment>.982){const score=alignment-distance*.0005;if(!best||score>best.score)best={name:bot.displayName.toUpperCase(),hp:bot.hp,maxHp:bot.maxHp,score}}
+    const hit=hitZone(camera.position,axis,limit,transform,bot.variant)
+    if(hit&&!isInsideOutpost(transform.position)){limit=hit.distance;aimed=bot}
   }
+  if(aimed&&(cityRay(camera.position,axis,limit).distance<=limit||wallDistance(camera.position,axis,limit)<=limit))aimed=undefined
+  const best=targetVitals.read(aimed,recent,now)
   clientState.enemyTargetName=best?.name??'';clientState.enemyTargetHp=best?.hp??0;clientState.enemyTargetMaxHp=best?.maxHp??0
   if(player&&player.hp<clientState.lastObservedHp&&nearest){playPlayerHurtSound();const toEnemy=Vector3.normalize(Vector3.subtract(nearest,camera.position)),right=Vector3.normalize(Vector3.create(forward.z,0,-forward.x)),side=Vector3.dot(toEnemy,right),front=Vector3.dot(toEnemy,forward);clientState.damageDirection=Math.abs(side)>.55?(side>0?'RIGHT':'LEFT'):(front>0?'FRONT':'BACK');clientState.damageUntil=now+750;for(const[,b,t]of engine.getEntitiesWith(BotState,Transform)){if(b.active&&b.hp>0&&b.family==='mutant'&&Vector3.distance(t.position,camera.position)<5){playMutantAttackHitSound();break}}}
   if(player)clientState.lastObservedHp=player.hp
@@ -196,8 +220,10 @@ export function fireWeapon(shootEmoteAlreadyTriggered = false) {
   const player=getLocalPlayerState()
   const weapon=WEAPONS[(player?.equippedWeapon as WeaponId)||'pulse-rifle']
   if(player&&player[weapon.magazineField]<=0)emptyViewModel()
-  if(!player||player[weapon.magazineField]<=0)return notify(player&&player[weapon.ammoField]>0?'Magazine empty — reload':'Out of ammunition — find an ammo crate or down a Drone',3)
-  const direction = aimDirection()
+  if(!player?.alive)return
+  if(player[weapon.magazineField]<=0)return notify(player&&player[weapon.ammoField]>0?'Magazine empty — reload':'Out of ammunition — find an ammo crate or down a Drone',3)
+  const feet=Transform.getOrNull(engine.PlayerEntity)?.position
+  const direction=feet?aimAtZone(aimDirection(),feet):aimDirection()
   // Preserve the player's camera and locomotion in both desktop views.
   if (clientState.localSolo) {
     const result=fireLocalWeapon(direction)
@@ -213,7 +239,8 @@ export function fireWeapon(shootEmoteAlreadyTriggered = false) {
   const localId=getPlayer()?.userId.toLowerCase()
   if(localId)triggerAvatarWeaponFire(localId)
   prestigeShot()
-  void room.send('fireWeapon', { directionX: direction.x, directionY: direction.y, directionZ: direction.z })
+  const sequence=feet?predictShot(Vector3.add(feet,Vector3.create(0,1.35,0)),direction,weapon.id):0
+  void room.send('fireWeapon', { sequence,directionX: direction.x, directionY: direction.y, directionZ: direction.z })
 }
 
 export function throwBomb() {
@@ -225,18 +252,41 @@ export function throwBomb() {
   void room.send('throwBomb',{directionX:direction.x,directionY:direction.y,directionZ:direction.z})
 }
 
+export const builder={style:0,preview:false,level:0,rotation:0}
+function buildAim(position:Vector3){
+ const aim=aimDirection(),dir=Vector3.normalize(Vector3.create(aim.x,0,aim.z))
+ return {x:position.x+dir.x*5,z:position.z+dir.z*5,yaw:Math.atan2(dir.x,dir.z)*180/Math.PI+builder.rotation}
+}
+function setupBlueprint(){
+ const ghost=engine.addEntity()
+ MeshRenderer.setBox(ghost)
+ Material.setPbrMaterial(ghost,{albedoColor:Color4.fromHexString('#2efaff65'),transparencyMode:MaterialTransparencyMode.MTM_ALPHA_BLEND,castShadows:false})
+ engine.addSystem(()=>{
+  const player=Transform.getOrNull(engine.PlayerEntity)
+  if(!player||!builder.preview||clientState.insideOutpost||getMatchState()?.phase!=='active'||!getLocalPlayerState()?.alive){
+   if(Transform.has(ghost))Transform.deleteFrom(ghost)
+   return
+  }
+  const a=buildAim(player.position),kind=clientState.selectedBuild
+  const p=blueprint(kind,a.x,a.z,a.yaw,builder.level)
+  if(p.furniture)p.position.y+=p.size.y/2
+  else if(kind!=='platform')p.position.y+=1.6
+  Transform.createOrReplace(ghost,{position:p.position,rotation:Quaternion.fromEulerDegrees(kind==='ramp'?-39:0,p.yaw,0),scale:p.size})
+ })
+}
+export function undoBuild(){
+ void room.send('buildStructure',{style:0,kind:'undo',x:0,y:0,z:0,yaw:0})
+}
 export function deployBuild(kind: BuildKind = clientState.selectedBuild) {
   const player = Transform.getOrNull(engine.PlayerEntity)
   if (!player || getMatchState()?.phase !== 'active') return notify('Building is available during active rounds')
-  const direction = aimDirection()
-  const horizontal = Vector3.normalize(Vector3.create(direction.x, 0, direction.z))
-  const position = Vector3.add(player.position, Vector3.scale(horizontal, 5))
-  const yaw = (Math.atan2(horizontal.x, horizontal.z) * 180) / Math.PI
-  if (clientState.localSolo) return notify(deployLocalBuild(kind, position, yaw), 2)
-  void room.send('buildStructure', { kind, x: position.x, y: 1.5, z: position.z, yaw })
+  const {x,z,yaw}=buildAim(player.position)
+  if(clientState.localSolo)return notify(deployLocalBuild(kind,Vector3.create(x,player.position.y,z),yaw),2)
+  void room.send('buildStructure',{style:builder.style,kind,x,y:builder.level,z,yaw})
 }
 
 export function selectBuild(kind: BuildKind) {
+  builder.preview=true
   clientState.selectedBuild = kind
   notify(`${kind[0].toUpperCase()}${kind.slice(1)} selected`)
 }
@@ -252,6 +302,22 @@ export function useInventoryItem(item: 'medkit' | 'shield-cell' | 'water' | 'lif
   void room.send('useItem', { item })
 }
 
+export function activateQuickItem(slot:number){
+  if(!getLocalPlayerState()?.alive)return
+  clientState.quickPressed=slot
+  clientState.quickPressedUntil=Date.now()+220
+  if(slot===4)return throwBomb()
+  const item=(['medkit','water','shield-cell','life-credit'] as const)[slot-5]
+  if(item)useInventoryItem(item)
+}
+function quickKey(){
+  const actions=[InputAction.IA_ACTION_3,InputAction.IA_ACTION_4,InputAction.IA_ACTION_5,InputAction.IA_ACTION_6]
+  const i=actions.findIndex(key=>inputSystem.isTriggered(key,PointerEventType.PET_DOWN))
+  if(i<0)return false
+  if(i===3)activateQuickItem(4)
+  else selectWeapon((['pulse-rifle','rail-pistol','scattergun'] as const)[i])
+  return true
+}
 export function reloadWeapon() {
   if(Date.now()<reloadEnds)return
   const player = getLocalPlayerState()
@@ -264,10 +330,10 @@ export function reloadWeapon() {
   void room.send('reloadWeapon', { weapon: player.equippedWeapon })
 }
 
-export function requestMission(missionId: MissionId = 'reach-city') {
+export function requestMission(missionId: MissionId, index:number) {
   clientState.missionCompletionSent = ''
   if (clientState.localSolo) return notify(acceptLocalMission(), 3)
-  void room.send('requestMission', { missionId })
+  void room.send('requestMission', { missionId,index })
 }
 
 export function buySupply(item: 'medkit' | 'water') {
@@ -297,37 +363,42 @@ let lastRunPosition:Vector3|undefined // camera X/Z position: used only to rejec
 let wasRunning=false
 let runStartedAt=0
 
-let nearbyLoot:{id:string,label:string}|undefined
 let nextLootCheck=0
-let pickupConsumedAt=0
-export function pickupLabel(){
- const archive=availableArchive()
- return archive?(archive==='memory'?'MEMORY PACK':'DATA RAM'):nearbyLoot?.label
+const pendingLoot=new Map<string,number>()
+export function canCollect(kind:string,id:string,player:ReturnType<typeof getLocalPlayerState>){
+ if(kind==='build-kit')return !!player&&player.missionParts<6&&!player.claimedParts.split(',').includes(id.split('-').pop()!)
+ if(kind==='gas')return !!player&&player.gas<100
+ if(kind==='jetpack')return !!player&&!player.jetpack
+ return true
 }
-export function takePickup(){
- pickupConsumedAt=Date.now()
- if(availableArchive()){startArchive();return}
- const item=nearbyLoot
- if(!item)return
- nearbyLoot=undefined
- if(clientState.localSolo)takeLocalLoot(item.id)
- else void room.send('collectLoot',{lootId:item.id})
+let requestedBoost=0,boostAt=0,lastJump=0
+export function boost(){
+ const player=getLocalPlayerState(),now=Date.now()
+ if(!player?.jetpack||!player.alive||clientState.insideOutpost||now-boostAt<750)return
+ if(player.gas<10)return notify('Jetpack empty • collect gas')
+ boostAt=now
+ requestedBoost=1+Math.floor(Math.random()*2000000000)
+ void room.send('boost',{request:requestedBoost})
 }
-function findNearbyLoot(pos:Vector3){
- if(Date.now()<nextLootCheck)return
- nextLootCheck=Date.now()+110
- nearbyLoot=undefined
- let distance=4.5
+function collectNearbyItems(pos:Vector3){
+ const now=Date.now()
+ if(now<nextLootCheck)return
+ nextLootCheck=now+100
+ const player=getLocalPlayerState()
+ for(const [id,until] of pendingLoot)if(now>=until)pendingLoot.delete(id)
  for(const [,loot,pose] of engine.getEntitiesWith(LootState,Transform)){
-  if(!loot.active||Math.abs(pos.y-pose.position.y)>4)continue
-  const d=Math.hypot(pos.x-pose.position.x,pos.z-pose.position.z)
-  if(d>=distance||crossesWall(pos,pose.position))continue
-  distance=d
-  nearbyLoot={id:loot.lootId,label:loot.kind.replace(/-/g,' ').toUpperCase()+'  +'+loot.amount}
+  if(!loot.active||!canCollect(loot.kind,loot.lootId,player)||pendingLoot.has(loot.lootId)||Math.abs(pos.y-pose.position.y)>4)continue
+  if(Math.hypot(pos.x-pose.position.x,pos.z-pose.position.z)>3||crossesWall(pos,pose.position))continue
+  if(clientState.localSolo)takeLocalLoot(loot.lootId)
+  else {
+   pendingLoot.set(loot.lootId,now+650)
+   void room.send('collectLoot',{lootId:loot.lootId})
+  }
  }
 }
-let arrivedAtLobby=false
+
 function clientInputSystem(dt: number) {
+  windAmbience(clientState.joined&&!clientState.insideOutpost&&!clientState.cinematicActive&&!clientState.welcomeOpen)
   inputCooldown = Math.max(0, inputCooldown - dt)
   const match = getMatchState()
   if (match && !clientState.localSolo) observeHeartbeat(match.heartbeat)
@@ -346,7 +417,7 @@ function clientInputSystem(dt: number) {
     clientState.heading = (Math.atan2(forward.x, forward.z) * 180 / Math.PI + 360) % 360
   }
   const localPlayer = getLocalPlayerState()
-  if(!arrivedAtLobby && avatar && !isCinematicActive() && Math.hypot(avatar.position.x-95.5, avatar.position.z-105.8)<2.5){arrivedAtLobby=true;moveToOutpost()}
+
   // v169: custom run audio follows Decentraland sprint only. In the current client Ctrl is IA_WALK,
   // so explicitly reject IA_WALK and require forward movement at sprint speed. This makes plain W silent,
   // Ctrl+W silent, and Shift+W (the default sprint) the only forward state that can arm the run/recovery audio.
@@ -358,7 +429,7 @@ function clientInputSystem(dt: number) {
     const canUseRunAudio=!clientState.cinematicActive&&!clientState.welcomeOpen&&!clientState.insideOutpost
     const movingForward=inputSystem.isPressed(InputAction.IA_FORWARD)
     const ctrlWalk=inputSystem.isPressed(InputAction.IA_WALK)
-    const sprinting=canUseRunAudio&&movingForward&&!ctrlWalk&&speed>5.5&&speed<18
+    const sprinting=canUseRunAudio&&movingForward&&!ctrlWalk&&inputSystem.isPressed(InputAction.IA_MODIFIER)&&speed>1&&speed<18
     if(sprinting&&!wasRunning)runStartedAt=Date.now()
     setRunningBreathing(sprinting)
     if(!sprinting&&wasRunning&&runStartedAt>0){playAfterRunningSound();runStartedAt=0}
@@ -409,7 +480,7 @@ function clientInputSystem(dt: number) {
   if (match && clientState.lastRound === 0) clientState.lastRound = match.round
   else if (match && match.round !== clientState.lastRound) {
     clientState.lastRound = match.round
-    if (match.phase === 'lobby') {
+    if (match.phase === 'lobby' && (match.mode==='pvp'||!localPlayer?.joined) && !clientState.joining) {
       clientState.joined = false
       clientState.joining = false
       clientState.selectedMode = ''
@@ -440,37 +511,34 @@ function clientInputSystem(dt: number) {
   const primaryFirePressed=(clientState.isMobile||pointerLocked)&&pressed&&!primaryFireHeld
   if(released||(!clientState.isMobile&&!pointerLocked))primaryFireHeld=false
   else if(pressed)primaryFireHeld=true
+  if(localPlayer?.alive===false){primaryFireHeld=false;return}
   if(clientState.mapOpen||clientState.controlsOpen||clientState.inventoryOpen||clientState.badgesOpen||clientState.shopOpen||clientState.missionTerminalOpen)return
-  if(avatar&&localPlayer?.alive)findNearbyLoot(avatar.position)
-  if(localPlayer?.alive&&pickupLabel()&&(primaryFirePressed||inputSystem.isTriggered(InputAction.IA_PRIMARY,PointerEventType.PET_DOWN))){
-    takePickup();inputCooldown=.2;return
-  }
+  if(avatar&&localPlayer?.alive&&clientState.joined&&!clientState.memoryStoryOpen&&!clientState.dataStoryOpen)collectNearbyItems(avatar.position)
   if(clientState.insideOutpost||match?.phase!=='active'){primaryFireHeld=false;return}
+  if(localPlayer?.alive&&localPlayer.jetpack){
+    if(requestedBoost&&localPlayer.boostId===requestedBoost){
+      requestedBoost=0
+      if(Date.now()-boostAt<1800)Physics.applyImpulseToPlayer(Vector3.create(0,9,0))
+    }
+    if(inputSystem.isTriggered(InputAction.IA_JUMP,PointerEventType.PET_DOWN)){
+      const now=Date.now()
+      if(now-lastJump<420){boost();lastJump=0}else lastJump=now
+    }
+  }
+  if(localPlayer?.alive&&quickKey())return
   // v143: Decentraland's primary action is the E interaction key. Outside the safe Outpost, E reloads.
   if (inputSystem.isTriggered(InputAction.IA_PRIMARY, PointerEventType.PET_DOWN)) { reloadWeapon(); inputCooldown=.18; return }
   if(inputCooldown>0)return
 
   // Never repeat shots while the pointer is held.
-  if (primaryFirePressed && Date.now()>=reloadEnds && Date.now()-pickupConsumedAt>180) {
+  if (primaryFirePressed && Date.now()>=reloadEnds) {
     const p=getLocalPlayerState(),w=WEAPONS[(p?.equippedWeapon as WeaponId)||'pulse-rifle']
-    // v201: start the upper-body pose on the SAME physical PET_DOWN edge as the muzzle path.
-    // This intentionally happens before networking/target-facing work so visual aim responds
-    // to the click immediately instead of a later gameplay/server state.
-    playProjectExodusShootEmote()
-    fireWeapon(true)
+    fireWeapon()
     inputCooldown=Math.max(.04,w.fireDelayMs/1000)
   } else if (inputSystem.isTriggered(InputAction.IA_SECONDARY, PointerEventType.PET_DOWN)) {
     // F places the currently selected building material. Left mouse remains dedicated to firing.
     deployBuild()
     inputCooldown=.18
-  } else if (inputSystem.isTriggered(InputAction.IA_ACTION_3, PointerEventType.PET_DOWN)) {
-    selectWeapon('pulse-rifle')
-  } else if (inputSystem.isTriggered(InputAction.IA_ACTION_4, PointerEventType.PET_DOWN)) {
-    selectWeapon('rail-pistol')
-  } else if (inputSystem.isTriggered(InputAction.IA_ACTION_5, PointerEventType.PET_DOWN)) {
-    selectWeapon('scattergun')
-  } else if (inputSystem.isTriggered(InputAction.IA_ACTION_6, PointerEventType.PET_DOWN)) {
-    throwBomb()
   }
 }
 
@@ -504,6 +572,7 @@ export function setupClient() {
   })
   room.onMessage('weaponFired', (data) => {
     const local=getPlayer()?.userId.toLowerCase()
+    tracer(data,data.playerId.toLowerCase()===local)
     // v200: local player already predicted the presentation at mouse-down; do not replay
     // it when the authoritative network echo arrives. Remote players still receive the event.
     if(!local||data.playerId.toLowerCase()!==local)triggerAvatarWeaponFire(data.playerId)
@@ -546,22 +615,29 @@ export function setupClient() {
     // v163: the FPS hands/gun exist only while the Decentraland camera is actually in
     // first-person. Pressing C into Decentraland's default third-person camera hides
     // the viewmodel immediately; returning to first-person restores it.
-    () => clientState.joined && !clientState.welcomeOpen && !clientState.cinematicActive && isFirstPersonCamera() && !clientState.insideOutpost && (!clientState.scopeToggled || aimingIn())
+    () => clientState.joined && getLocalPlayerState()?.alive===true && !clientState.welcomeOpen && !clientState.cinematicActive && isFirstPersonCamera() && !clientState.insideOutpost && (!clientState.scopeToggled || aimingIn()),
+    () => inputSystem.isPressed(InputAction.IA_MODIFIER)&&!inputSystem.isPressed(InputAction.IA_WALK)&&!clientState.aiming
   )
-  setupFirstPersonEnforcement()
+  setupFirstPersonEnforcement(()=>clientState.joined&&getLocalPlayerState()?.alive===false)
+  engine.addSystem(dt=>updateDeathCam(getLocalPlayerState(),dt))
   setupAvatarWeapons()
   // v141 idle reset: do not force a looping upper-body weapon pose while the
   // player is not shooting. This leaves Decentraland's normal/default avatar
   // idle, walk and run animations in control. Shooting remains event-driven.
   lowReadyWeapon = ''
   lowReadyElapsed = 0
-  setupLootVisuals()
+  setupLootVisuals(()=>{const p=getLocalPlayerState();return (kind,id)=>canCollect(kind,id,p)})
+  setupSlamWarnings()
+  setupBallistics()
+  room.onMessage('enemyHealth',data=>targetVitals.confirm(data.botId,data.hp,Date.now()))
+  room.onMessage('roundImpact',impact)
   setupBombVisuals()
   setupDroneVisuals()
   setupPrestige() // v100: initialize prestige visuals and avatar-following update system
   setupTerrainFixes()
+  setupBlueprint()
   setupWaterEffects()
-  setupBadgeTerminal()
+
   setupSoldierGuide()
   // Squad Operations is now available through the OPERATIONS HUD dropdown.
   setupMemoryCollectibles()

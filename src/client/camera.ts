@@ -3,7 +3,7 @@ import { isInsideOutpost } from '../shared/config'
 import { clientState } from './state'
 
 // The SDK restores the player's preferred view when the override is removed.
-export function setupFirstPersonEnforcement() {
+export function setupFirstPersonEnforcement(dead:()=>boolean) {
   const lockArea = engine.addEntity()
   Transform.create(lockArea, { position: { x: 240, y: 0, z: 240 } })
   let previousInside = true
@@ -20,13 +20,14 @@ export function setupFirstPersonEnforcement() {
         mode: CameraType.CT_FIRST_PERSON
       })
     }
-    const archiveOpen=clientState.memoryStoryOpen||clientState.dataStoryOpen||clientState.controlsOpen||clientState.mapOpen||clientState.inventoryOpen
+    const archiveOpen=dead()||clientState.memoryStoryOpen||clientState.dataStoryOpen||clientState.controlsOpen||clientState.mapOpen||clientState.inventoryOpen
     if (inside !== previousInside || archiveWasOpen!==archiveOpen) {
       archiveWasOpen=archiveOpen
       previousInside = inside
       clientState.scopeToggled = false
       PointerLock.createOrReplace(engine.CameraEntity, { isPointerLocked: !inside && !archiveOpen && !clientState.mapOpen })
     }
+    if(dead())return
     if (!inside || clientState.isMobile) {
       const wanted = inside && clientState.mobileThirdPerson ? CameraType.CT_THIRD_PERSON : CameraType.CT_FIRST_PERSON
       if (CameraMode.getOrNull(engine.CameraEntity)?.mode !== wanted) CameraMode.createOrReplace(engine.CameraEntity, { mode: wanted })

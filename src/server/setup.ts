@@ -1,7 +1,14 @@
+import { city } from '../shared/metroLayout'
+import { resetMetro,cityRay,cityAt,boxRange,demolished,distanceToBox } from '../shared/metro'
+import { blueprint, inYard, storeys } from '../shared/construction'
+import { bulletSpeed, detachable, hitZone, wallDistance } from '../shared/ballistics'
+import { nearStep } from '../shared/groundNavigation'
+import { swingTiming, inStrikeArc, droneGoal, pursuitOffset } from './enemyTactics'
+import { getRealm } from '~system/Runtime'
 import { openSave, queueSave, leaderboard, closeSave, Snapshot } from './cloud'
 import { archiveSites } from '../shared/pickupSites'
 import { clearEnemyDrop, coversPickup } from '../shared/pickupPlacement'
-import { EnemyMotion } from '../shared/enemyMotion'
+import { EnemyMotion, droneInterval, slamHits, mutantFootY } from '../shared/enemyMotion'
 import { pacedDamage, resetPressure, RELOAD_MS } from '../shared/pacing'
 import { deckMotion, alignedForCharge, BRIDGE_LOOT_SPAWNS } from '../shared/config'
 import { crossesWall, beginCrowd, reserveGround, groundStep } from '../shared/groundNavigation'
@@ -26,7 +33,7 @@ import {
   isOnMutantBridge,
   isOnMutantIslandGround,
   MUTANT_ISLAND_GROUND,
-  mutantSurfaceY,
+  mutantSurfaceY, mutantSpawnPoint,
   MUTANT_AVATARS,
   PANDORA_BOX_SPAWNS,
   WORLD_LOOT_SPAWNS,
@@ -35,7 +42,7 @@ import {
   MISSIONS,
   WEAPONS,
   OUTPOST_ZONE,
-  isInsideOutpost,
+  isInsideOutpost, protectedApproach,
   isBuildKind,
   isGameMode,
   isDifficulty,
@@ -74,6 +81,12 @@ import { BADGE_GEAR, completedMissionMask, completedPlaceMask, isInGameNight, mi
 import { GENERATED_MISSIONS } from '../shared/generatedMissions'
 
 type PersistedLoadout = {
+  buildStock?:number
+  partHistory?:Record<string,string[]>
+  jetpack?:boolean
+  gas?:number
+  researchLevel?:number
+  workshopGun?:string
   materials?:number
   deaths?:number
   missionId?:string
@@ -126,6 +139,7 @@ type PersistedLoadout = {
   completedGeneratedMissions?: number[]
   collectedMemoryIds?: number[]
   collectedDataRamIds?: number[]
+  deploymentWave?: number
   missionAcceptedIndex?: number
   missionMemoryFound?: number
   missionDataRamFound?: number
@@ -135,6 +149,7 @@ type ClientProgress = {
   completedGeneratedMissions:number[]
   collectedMemoryIds:number[]
   collectedDataRamIds:number[]
+  deploymentWave:number
   missionAcceptedIndex:number
   missionMemoryFound:number
   missionDataRamFound:number
@@ -146,6 +161,9 @@ function sanitizeProgress(value:any):ClientProgress{return {
   completedGeneratedMissions:sanitizeIds(value?.completedGeneratedMissions,100),
   collectedMemoryIds:sanitizeIds(value?.collectedMemoryIds,10),
   collectedDataRamIds:sanitizeIds(value?.collectedDataRamIds,14),
+  // Older saves only carry the campaign index. Do not accept wave changes from saveProgress.
+  deploymentWave:Number.isInteger(value?.deploymentWave)&&value.deploymentWave>=1&&value.deploymentWave<=GAME.totalMissions
+    ?value.deploymentWave:1+(Number.isInteger(value?.missionAcceptedIndex)&&value.missionAcceptedIndex>=0?value.missionAcceptedIndex%GAME.totalMissions:0),
   missionAcceptedIndex:Math.max(-1,Math.min(99,Number.isInteger(Number(value?.missionAcceptedIndex))?Number(value.missionAcceptedIndex):-1)),
   missionMemoryFound:Math.max(0,Math.min(100,Math.floor(Number(value?.missionMemoryFound)||0))),
   missionDataRamFound:Math.max(0,Math.min(100,Math.floor(Number(value?.missionDataRamFound)||0)))
@@ -153,19 +171,33 @@ function sanitizeProgress(value:any):ClientProgress{return {
 function progressFromPersisted(p:PersistedLoadout):ClientProgress{return sanitizeProgress(p)}
 function sendProgress(address:string,p:ClientProgress){void room.send('progressLoaded',{payload:JSON.stringify({...p,owner:address})},{to:[address]})}
 
+const partsByPlayer=new Map<string,Record<string,string[]>>()
+const boostReady=new Map<string,number>()
+function missionKey(address:string){
+ const index=activeGeneratedMissionByPlayer.get(address)??-1
+ return String(index>=0?index:Math.max(0,MatchState.get(matchEntity).threatLevel-1))
+}
+function syncParts(address:string){
+ const e=players.get(address)
+ if(!e)return
+ const p=PlayerState.getMutable(e),ids=partsByPlayer.get(address)?.[missionKey(address)]??[]
+ p.missionParts=ids.length
+ p.claimedParts=ids.join(',')
+}
 const players = new Map<string, Entity>()
 const bots = new Map<string, Entity>()
 const enemyParts = new Map<string, Entity[]>()
 const enemyEyes = new Map<string, Entity>()
-const projectiles = new Map<Entity, { targetId: string; velocity: Vector3; damage: number; expiresAt: number; toxic:boolean }>()
+const projectiles = new Map<Entity, { targetId: string; velocity: Vector3; damage: number; expiresAt: number; shooter:string; origin:Vector3; toxic:boolean }>()
 const impactFx = new Map<Entity,{expiresAt:number;toxic:boolean;damage:number;lastTick:number}>()
 const playerNoise = new Map<string, { x: number; z: number; radius: number; until: number }>()
 const backupCalls = new Map<string, number>()
 const kingAnimationState = new Map<string,string>()
 const kingAttackFlip = new Map<string,boolean>()
 const kingChargeReadyAt = new Map<string,number>()
-const kingChargeUntil = new Map<string,number>()
-const kingChargeHit = new Set<string>()
+const rushes=new Map<Entity,{aim:Vector3,start:number,target:string}>()
+const followThrough=new Map<Entity,number>()
+const swings=new Map<Entity,{aim:Vector3,at:number,target:string}>()
 function faceGroundEnemyToPlayer(transform:ReturnType<typeof Transform.getMutable>,target:Vector3){
   const toward=Vector3.create(target.x-transform.position.x,0,target.z-transform.position.z)
   if(Vector3.length(toward)>.01)transform.rotation=Quaternion.lookRotation(Vector3.normalize(toward))
@@ -184,8 +216,7 @@ const loot = new Map<string, Entity>()
 const thrownBombs = new Map<string, Entity>()
 const lastShotAt = new Map<string, number>()
 const botLastShotAt = new Map<string, number>()
-const buildCounts = new Map<string, number>()
-const buildStacks = new Map<string, number>()
+
 const lastSurvivalPositions = new Map<string, Vector3>()
 
 let matchEntity: Entity
@@ -225,6 +256,7 @@ function normalizeAddress(value: string) {
 function createMatchState() {
   matchEntity = engine.addEntity()
   MatchState.create(matchEntity, {
+    destroyedCity:'',
     phase: 'lobby',
     mode: 'solo-bots',
     round: 1,
@@ -274,6 +306,17 @@ function syncGear(address:string){
 const loading=new Set<string>()
 const cancelled=new Set<string>()
 const guests=new Set<string>()
+// Only the server runtime can select preview storage. Never downgrade a failed live read.
+const previewSaves=new Map<string,Snapshot>()
+let previewRoom:boolean|undefined
+async function inPreview(){
+  if(previewRoom===undefined){
+    const {realmInfo}=await getRealm({})
+    if(!realmInfo)throw Error('Realm unavailable')
+    previewRoom=realmInfo.isPreview===true
+  }
+  return previewRoom
+}
 const boardAt=new Map<string,number>()
 function blankOps():OpsRecord{return {rp:0,periods:{},kingKills:0,squadCompleted:0}}
 function initial():Snapshot{return {schema:1,loadout:{...defaultLoadout,materials:GAME.startingMaterials,deaths:0,...sanitizeProgress({})},ops:blankOps()}}
@@ -292,9 +335,15 @@ async function loadPlayer(address:string,displayName:string){
   if(!id||normalizeAddress(id.address)!==address)throw Error('Missing server identity')
   if(id.isGuest===false&&/^0x[0-9a-f]{40}$/.test(address))guests.delete(address)
   else guests.add(address)
-  const snapshot=guests.has(address)?initial():(await openSave(address,()=>legacy(address))??initial())
+  const snapshot=await inPreview() ? (previewSaves.get(address)??initial())
+    : guests.has(address)?initial():(await openSave(address,()=>legacy(address))??initial())
   if(cancelled.has(address)||getAvatar(address)!==avatar)throw Error('Player left')
   const persisted:PersistedLoadout=snapshot.loadout
+  const history:Record<string,string[]>={}
+  for(const [key,list] of Object.entries(persisted.partHistory??{})){
+    if(/^\d{1,2}$/.test(key)&&Array.isArray(list))history[key]=list.filter(x=>/^\d+$/.test(x)).slice(0,6)
+  }
+  partsByPlayer.set(address,history)
   clientProgress.set(address,progressFromPersisted(persisted))
   opsRecords.set(address,snapshot.ops)
   cosmetics.set(address,{drone:persisted.drone??-1,hologram:persisted.hologram??-1})
@@ -307,7 +356,11 @@ async function loadPlayer(address:string,displayName:string){
     hp: 100,
     shield: 50,
     kills: persisted.lifetimeKills ?? 0,
+    deathCause:'',deathSource:'',deathFocus:Vector3.Zero(),
     deaths: persisted.deaths??0,
+    buildStock:Math.max(0,Math.floor(persisted.buildStock??0)),missionParts:0,claimedParts:'',
+    boostId:0,jetpack:persisted.jetpack===true,gas:Math.max(0,Math.min(100,Math.floor(persisted.gas??0))),
+    researchLevel:persisted.researchLevel===1?1:0,workshopGun:isWeaponId(persisted.workshopGun??'')?persisted.workshopGun!:'',
     materials: persisted.materials??GAME.startingMaterials,
     equippedWeapon: isWeaponId(persisted.equippedWeapon) ? persisted.equippedWeapon : 'pulse-rifle',
     ammoRifle: Math.max(0, persisted.ammoRifle ?? defaultLoadout.ammoRifle),
@@ -344,7 +397,9 @@ async function savePlayer(address: string) {
   const ops=opsRecords.get(address), progress=clientProgress.get(address)
   if(!ops||!progress||guests.has(address))return
   const loadout:PersistedLoadout={
-      ...cosmetics.get(address),materials:state.materials,deaths:state.deaths,missionId:state.missionId,missionComplete:state.missionComplete,aura:serverAuraTier.get(address)??-1,
+      buildStock:state.buildStock,jetpack:state.jetpack,gas:state.gas,
+      partHistory:{...partsByPlayer.get(address)},
+      ...cosmetics.get(address),researchLevel:state.researchLevel,workshopGun:state.workshopGun,materials:state.materials,deaths:state.deaths,missionId:state.missionId,missionComplete:state.missionComplete,aura:serverAuraTier.get(address)??-1,
       equippedWeapon: isWeaponId(state.equippedWeapon) ? state.equippedWeapon : 'pulse-rifle',
       ammoRifle: state.ammoRifle,
       ammoShotgun: state.ammoShotgun,
@@ -360,6 +415,10 @@ async function savePlayer(address: string) {
       lifetimeKills: state.kills,
       missionsCompleted: state.missionsCompleted, mutantKills:state.mutantKills, droneKills:state.droneKills, lootCollected:state.lootCollected, explosivesUsed:state.explosivesUsed, healingDone:state.healingDone, medkitsUsed:state.medkitsUsed, watersUsed:state.watersUsed, tradesCompleted:state.tradesCompleted, soloMissions:state.soloMissions, coopMissions:state.coopMissions, suppliesDelivered:state.suppliesDelivered, outpostDefenses:state.outpostDefenses, cleanSweeps:state.cleanSweeps, locationsDiscovered:state.locationsDiscovered, missionTypesMask:state.missionTypesMask, noHitMissions:state.noHitMissions, headshots:state.headshots, legendaryLoot:state.legendaryLoot, weaponsCollected:state.weaponsCollected, ammoRoundsCollected:state.ammoRoundsCollected, gearTypesMask:state.gearTypesMask, badgeGearUsedMask:state.badgeGearUsedMask, badgePlacesMask:state.badgePlacesMask, explosiveKills:state.explosiveKills, speedRuns:state.speedRuns, nightMissions:state.nightMissions,
       ...progress
+  }
+  if(previewRoom){
+    previewSaves.set(address,JSON.parse(JSON.stringify({schema:1,loadout,ops})))
+    return
   }
   await queueSave(address,{schema:1,loadout,ops},()=>{
     const stale=PlayerState.getMutableOrNull(entity!)
@@ -426,6 +485,8 @@ function resetPlayersForRound() {
   for (const [, state] of engine.getEntitiesWith(PlayerState)) {
     if (!state.joined) continue
     const mutable = PlayerState.getMutable(players.get(normalizeAddress(state.playerId))!)
+    mutable.missionStartedAt=Date.now()
+    mutable.missionDamageTaken=0
     mutable.hp = 100
     mutable.shield = 50
     // Materials belong to the persistent inventory.
@@ -449,6 +510,7 @@ function resetPlayerForRespawn(player: ReturnType<typeof PlayerState.getMutable>
 }
 
 function removeDynamicEntities() {
+  rounds.clear()
   for (const entity of [...bots.values()])clearEnemy(entity)
   motion.clear();fallen.clear()
   for (const parts of enemyParts.values()) for (const entity of parts) engine.removeEntity(entity)
@@ -461,15 +523,14 @@ function removeDynamicEntities() {
   enemyEyes.clear()
   projectiles.clear()
   backupCalls.clear()
-  kingChargeReadyAt.clear();kingChargeUntil.clear();kingChargeHit.clear()
+  kingChargeReadyAt.clear();rushes.clear();swings.clear();followThrough.clear();nextDroneVolley.clear()
   enemyEmoteCounters.clear()
    mutantWalkStates.clear()
   reinforcementsSpawned = 0
   builds.clear()
   loot.clear()
   thrownBombs.clear()
-  buildCounts.clear()
-  buildStacks.clear()
+
 }
 
 function enemyPart(botId: string, parent: Entity, position: Vector3, scale: Vector3, color: string, mesh: 'box' | 'cylinder' | 'sphere' = 'box', emissive = false, rotation = Quaternion.Identity()) {
@@ -585,15 +646,17 @@ function spawnBot(index: number, forcedVariant?: EnemyVariant, missionNumber = 1
   } else {
     // Mutants stay on island/building ground and are scattered throughout each zone.
     const seedX=((seedBase*73+19)%1009)/1008, seedZ=((seedBase*151+47)%1013)/1012
-    const land=COMBAT_LAND_ZONES[zone.zoneIndex]
-    position=Vector3.create(zone.x+(seedX*2-1)*Math.max(3,land.halfWidth-1.8),1.55,zone.z+(seedZ*2-1)*Math.max(3,land.halfDepth-1.8))
+    position=mutantSpawnPoint(zone.zoneIndex,seedX*2-1,seedZ*2-1)
+    for(let n=1;cityAt(position.x,position.z)&&n<16;n++)
+      position=mutantSpawnPoint(zone.zoneIndex,((seedX+n*.38)%1)*2-1,((seedZ+n*.61)%1)*2-1)
   }
+  if(def.family==='mutant')position=Vector3.create(position.x,mutantFootY(position,variant==='king-mutant'),position.z)
   const entity=engine.addEntity();Transform.create(entity,{position,scale:variant==='king-mutant'?Vector3.create(10.0,10.0,10.0):Vector3.One()});MeshCollider.setBox(entity,ColliderLayer.CL_POINTER)
   BotState.create(entity,{botId,displayName:def.name,hp:def.hp,active:true,targetId:'',family:def.family,variant,aiState:'patrol',maxHp:def.hp,damage:Math.round(def.damage*DIFFICULTY[difficulty].damage),speed:def.speed*DIFFICULTY[difficulty].speed*1.35,detection:def.detection*DIFFICULTY[difficulty].detection,homeX:position.x,homeZ:position.z,lastKnownX:position.x,lastKnownZ:position.z,lastSeenAt:0,stateUntil:0,attackReadyAt:0,reinforcementLevel:0,airborne:def.family==='drone'})
   if(def.family==='mutant'){
     buildMutantAvatar(botId,entity,variant)
     Raycast.create(entity,{originOffset:Vector3.create(0,.7,0),direction:{ $case:'globalDirection',globalDirection:Vector3.Forward()},maxDistance:1.4,queryType:RaycastQueryType.RQT_HIT_FIRST,timestamp:Date.now()})
-    syncEntity(entity,variant==='king-mutant'?[Transform.componentId,MeshCollider.componentId,BotState.componentId,GltfContainer.componentId]:[Transform.componentId,MeshCollider.componentId,BotState.componentId,AvatarShape.componentId])
+    syncEntity(entity,variant==='king-mutant'?[Transform.componentId,MeshCollider.componentId,BotState.componentId,GltfContainer.componentId,Animator.componentId]:[Transform.componentId,MeshCollider.componentId,BotState.componentId,AvatarShape.componentId])
   }else{
     // Publish fix: synchronize the drone root before synchronizing its child meshes.
     // In the live realm the visual parts reference this entity as their Transform parent;
@@ -611,11 +674,14 @@ function spawnLoot(index: number) {
   const lootId = `loot-${MatchState.get(matchEntity).round}-${index}`
   const spawn = WORLD_LOOT_SPAWNS[index % WORLD_LOOT_SPAWNS.length]
   const kinds = ['ammo-rifle','ammo-shotgun','ammo-pistol','bomb','materials','medkit','ammo-rifle','shield-cell','ammo-pistol','water'] as const
-  const kind = spawn===BRIDGE_LOOT_SPAWNS[0]?'ammo-rifle':spawn===BRIDGE_LOOT_SPAWNS[1]?'ammo-pistol':spawn===BRIDGE_LOOT_SPAWNS[2]?'ammo-shotgun':kinds[index % kinds.length]
+  const mission=MatchState.get(matchEntity).mode!=='pvp'
+  const kind = spawn===BRIDGE_LOOT_SPAWNS[0]?'ammo-rifle':spawn===BRIDGE_LOOT_SPAWNS[1]?'ammo-pistol':spawn===BRIDGE_LOOT_SPAWNS[2]?'ammo-shotgun':
+    mission&&(index%10===4||spawn===BRIDGE_LOOT_SPAWNS[3])?'build-kit':
+    index%40===6?'jetpack':index%20===8?'gas':kinds[index % kinds.length]
   // The Outpost is a safe staging area: no loose bullets or bombs spawn inside it.
   const insideOutpost = Math.abs(spawn.x - OUTPOST_ZONE.centerX) <= OUTPOST_ZONE.halfWidth && Math.abs(spawn.z - OUTPOST_ZONE.centerZ) <= OUTPOST_ZONE.halfDepth
   if (insideOutpost) return
-  const amount = kind === 'ammo-rifle' ? 30 : kind === 'ammo-shotgun' ? 8 : kind === 'ammo-pistol' ? 18 : kind === 'materials' ? 5 : 1
+  const amount = kind === 'ammo-rifle' ? 30 : kind === 'ammo-shotgun' ? 8 : kind === 'ammo-pistol' ? 18 : kind === 'gas'?40:kind === 'materials' ? 5 : 1
   const entity = engine.addEntity()
   Transform.create(entity, { position: Vector3.create(spawn.x, spawn.y ?? 1.05, spawn.z), scale: Vector3.create(0.85, 0.85, 0.85) })
   LootState.create(entity, { lootId, kind, amount, active: true })
@@ -647,7 +713,12 @@ function spawnPandoraBox(index: number) {
   loot.set(lootId, entity)
 }
 
-function beginRound(mode: GameMode) {
+function beginRound(mode: GameMode, wave=1) {
+  resetMetro()
+  damaged.clear()
+  MatchState.getMutable(matchEntity).destroyedCity=''
+  missionAdvanceAt=0
+  botTick=worldTick=survivalTick=0
   removeDynamicEntities()
   resetPlayersForRound()
   const state = MatchState.getMutable(matchEntity)
@@ -659,8 +730,9 @@ function beginRound(mode: GameMode) {
   state.winner = ''
   state.threatLevel = 0
   state.announcement = `Round ${state.round} live`
-  state.threatLevel = mode === 'pvp' ? 0 : 1
-  if (mode !== 'pvp') spawnMissionEnemies(1)
+  state.threatLevel = mode === 'pvp' ? 0 : wave
+  for(const address of players.keys())syncParts(address)
+  if (mode !== 'pvp') spawnMissionEnemies(wave)
   for (let index = 0; index < WORLD_LOOT_SPAWNS.length; index += 1) spawnLoot(index)
   for (let index = 0; index < GAME.pandoraBoxesPerRound; index += 1) spawnPandoraBox(index)
   state.alivePlayers = aliveCombatantCount()
@@ -675,21 +747,28 @@ function activeEnemyFamilyCount(family: 'mutant' | 'drone') {
 }
 
 function spawnMissionEnemies(mission: number) {
+  const first=[...players].find(([,entity])=>PlayerState.getOrNull(entity)?.joined)
+  const brief=first?missionForIndex(activeGeneratedMissionByPlayer.get(first[0])??-1):undefined
+  const set=brief?.enemySet
+  const mixed=!set||set==='Mixed hostiles'||set==='Outpost perimeter hostiles'
   const perFamily = GAME.missionBasePerFamily + (mission - 1) * GAME.missionIncreasePerFamily
   const mutants: EnemyVariant[] = ['standard-mutant','berserker-mutant','stalker-mutant','infected-mutant']
   const drones: EnemyVariant[] = ['scout-drone','attack-drone','support-drone']
-  const kingCount=12*mission
-  for (let i=0;i<perFamily;i++) spawnBot(i, mutants[i % mutants.length], mission)
+  const kingCount=mixed||set==='King Mutant escort'?12*mission:0
+  const mutantCount=set==='Drones'?0:perFamily
+  const droneCount=set==='Mutants'||set==='King Mutant escort'?0:perFamily
+  for (let i=0;i<mutantCount;i++) spawnBot(i, mutants[i % mutants.length], mission)
   for (let i=0;i<kingCount;i++) spawnBot(perFamily+i, 'king-mutant', mission)
-  for (let i=0;i<perFamily;i++) spawnBot(i, drones[i % drones.length], mission)
+  for (let i=0;i<droneCount;i++) spawnBot(i, drones[i % drones.length], mission)
   const state = MatchState.getMutable(matchEntity)
-  state.announcement = `MISSION ${mission} START — MUTANTS ${perFamily} • DRONES ${perFamily} • KINGS ${kingCount}`
+  state.announcement = `MISSION ${mission} START — MUTANTS ${mutantCount} • DRONES ${droneCount} • KINGS ${kingCount}`
   announce('mission-start', state.announcement)
 }
 
-function startCountdown(mode: GameMode, difficulty: Difficulty) {
+function startCountdown(mode: GameMode, difficulty: Difficulty, wave=1) {
   const state = MatchState.getMutable(matchEntity)
   if (state.phase !== 'lobby') return
+  state.threatLevel = mode==='pvp'?0:wave
   state.phase = 'countdown'
   state.mode = mode
   state.difficulty = difficulty
@@ -718,7 +797,7 @@ function finishRound() {
 // Server-authoritative Aura equip state. No visual preview or client HP value is trusted.
 const serverAuraTier = new Map<string, number>()
 const AURA_RP_REQUIREMENTS = [6000, 22000, 80000, 150000]
-function applyDamageToPlayer(targetAddress: string, damage: number, attackerAddress: string) {
+function applyDamageToPlayer(targetAddress: string, damage: number, attackerAddress: string,cause='',origin?:Vector3) {
   damage = Math.max(1, Math.round(damage * 0.8))
   const equippedAura = serverAuraTier.get(normalizeAddress(targetAddress)) ?? -1
   const earnedRp = opsRecords.get(normalizeAddress(targetAddress))?.rp ?? 0
@@ -739,6 +818,13 @@ function applyDamageToPlayer(targetAddress: string, damage: number, attackerAddr
     state.hp = 0
     state.alive = false
     state.deaths += 1
+    const enemy=bots.get(attackerAddress)
+    const bot=enemy?BotState.getOrNull(enemy):undefined
+    const source=enemy?Transform.getOrNull(enemy)?.position:players.has(attackerAddress)?getPlayerPosition(attackerAddress):undefined
+    state.deathCause=cause||(bot?'melee':attackerAddress==='storm'?'storm':'pvp')
+    state.deathSource=bot?.displayName||({acid:'King Mutant',drone:'Drone',blast:'Explosion',storm:'Storm'} as Record<string,string>)[state.deathCause]||'Enemy player'
+    const focus=origin??source??position??Vector3.Zero()
+    state.deathFocus=Vector3.create(focus.x,focus.y+(origin?0:1.25),focus.z)
     const attackerEntity = players.get(attackerAddress)
     const attacker = attackerEntity ? PlayerState.getMutableOrNull(attackerEntity) : undefined
     if (attacker && attackerAddress !== targetAddress) attacker.kills += 1
@@ -782,12 +868,15 @@ function applyDamageToBot(entity: Entity, damage: number, attackerAddress: strin
   const bot = BotState.getMutableOrNull(entity)
   if (!bot || !bot.active) return false
   const transform = Transform.getMutableOrNull(entity)
-  bot.hp -= damage
-  bot.aiState = 'alert'
+  bot.hp = Math.max(0, bot.hp - damage)
+  if(attackerAddress)void room.send('enemyHealth',{botId:bot.botId,hp:bot.hp},{to:[attackerAddress]})
+  if(bot.aiState!=='slam')bot.aiState = 'alert'
   bot.targetId = attackerAddress
   bot.stateUntil = Date.now() + 700
   setEnemyEye(bot.botId, 'alert', bot.family === 'drone' && bot.hp < bot.maxHp * 0.3)
-  if(bot.variant==='king-mutant')playKingAnimation(entity,bot.botId,'Get Hit',true);else if (bot.family === 'mutant') playMutantEmote(entity, bot.botId, 'getHit')
+  if(bot.hp>0&&!swings.has(entity)&&!followThrough.has(entity)) {
+  if(bot.variant==='king-mutant'){if(bot.aiState!=='slam')playKingAnimation(entity,bot.botId,'Get Hit',true)}else if (bot.family === 'mutant') {playMutantEmote(entity, bot.botId, 'getHit');mutantWalkStates.delete(bot.botId)}
+  }
   if (bot.hp <= 0) {
     bot.hp = 0
     bot.active = false
@@ -795,8 +884,9 @@ function applyDamageToBot(entity: Entity, damage: number, attackerAddress: strin
     if(bot.variant==='king-mutant')playKingAnimation(entity,bot.botId,'Death',true);else if (bot.family === 'mutant') playMutantEmote(entity, bot.botId, 'knockOut')
     if (transform) {
       spawnEnemyLoot(bot, transform.position)
-      if(bot.variant!=='king-mutant') transform.rotation = Quaternion.fromEulerDegrees(0, 0, bot.family === 'mutant' ? 82 : 28)
-      fallen.set(entity,Date.now()+3000)
+      // Keep the native knockout pose upright at its root while the animated body falls.
+      swings.delete(entity);followThrough.delete(entity);rushes.delete(entity)
+      fallen.set(entity,Date.now()+(bot.variant==='king-mutant'?3800:3000))
     }
     setEnemyEye(bot.botId, 'dead')
     const attackerEntity = players.get(attackerAddress)
@@ -829,8 +919,8 @@ function applyDamageToBot(entity: Entity, damage: number, attackerAddress: strin
   return true
 }
 
-function createEnemyProjectile(origin: Vector3, targetId: string, damage: number, toxic: boolean) {
-  const target = players.has(targetId) ? getPlayerPosition(targetId) : Transform.getOrNull(bots.get(targetId) ?? engine.RootEntity)?.position
+function createEnemyProjectile(origin: Vector3, targetId: string, damage: number, toxic: boolean,shooter='enemy-projectile') {
+  const target = players.has(targetId) ? getPlayerPosition(targetId) : undefined
   if (!target) return
   const direction = Vector3.normalize(Vector3.subtract(Vector3.create(target.x, target.y + 0.8, target.z), origin))
   const entity = engine.addEntity()
@@ -838,7 +928,7 @@ function createEnemyProjectile(origin: Vector3, targetId: string, damage: number
   if (toxic) { GltfContainer.create(entity,{src:'assets/Models/MutantBullet_v66.glb',visibleMeshesCollisionMask:0,invisibleMeshesCollisionMask:0}); Transform.getMutable(entity).scale=Vector3.create(1.36,1.36,1.36); AudioSource.create(entity,{audioClipUrl:'assets/Audio/User/mutant-acid-attack.mp3',playing:true,loop:false,volume:.45}); syncEntity(entity,[Transform.componentId,GltfContainer.componentId,AudioSource.componentId]) }
   else { GltfContainer.create(entity,{src:'assets/Models/DroneBullet_v65.glb'}); Transform.getMutable(entity).scale=Vector3.create(1.36,1.36,1.36); AudioSource.create(entity,{audioClipUrl:'assets/Audio/User/enemy-missile-fire.mp3',playing:true,loop:false,volume:.45}); syncEntity(entity,[Transform.componentId,GltfContainer.componentId,AudioSource.componentId]) }
   Raycast.create(entity,{originOffset:Vector3.Zero(),direction:{ $case:'globalDirection',globalDirection:direction},maxDistance:1.25,queryType:RaycastQueryType.RQT_HIT_FIRST,timestamp:Date.now()})
-  projectiles.set(entity, { targetId, velocity: Vector3.scale(direction, toxic ? 8 : 11), damage: Math.max(1,Math.round(damage*2)), expiresAt: Date.now() + 4200, toxic })
+  projectiles.set(entity, { targetId,shooter,origin:Vector3.clone(origin), velocity: Vector3.scale(direction, toxic ? 8 : 11), damage: Math.max(1,Math.round(damage*2)), expiresAt: Date.now() + 4200, toxic })
 }
 
 function spawnImpactFx(position:Vector3,toxic:boolean,damage=0){
@@ -867,13 +957,13 @@ function updateProjectiles(dt: number) {
     const next=Vector3.add(transform.position,Vector3.scale(projectile.velocity,dt))
     if(crossesWall(transform.position,next)){engine.removeEntity(entity);projectiles.delete(entity);continue}
     transform.position=next
-    if (isInsideOutpost(transform.position)) {
+    if (isInsideOutpost(transform.position)||protectedApproach(transform.position)) {
       engine.removeEntity(entity); projectiles.delete(entity); continue
     }
-    if (players.has(projectile.targetId)) {
+    if (players.has(projectile.targetId)&&PlayerState.getOrNull(players.get(projectile.targetId)!)?.joined) {
       const target = getPlayerPosition(projectile.targetId)
-      if (target && Vector3.distance(transform.position, Vector3.create(target.x, target.y + 0.8, target.z)) < 1.8) {
-        applyDamageToPlayer(projectile.targetId, projectile.damage, 'enemy-projectile')
+      if (target && Vector3.distance(transform.position, Vector3.create(target.x, target.y + 0.8, target.z)) < .95) {
+        applyDamageToPlayer(projectile.targetId, projectile.damage,projectile.shooter,projectile.toxic?'acid':'drone',projectile.origin)
         spawnImpactFx(transform.position,projectile.toxic,projectile.damage)
         engine.removeEntity(entity); projectiles.delete(entity)
       }
@@ -884,11 +974,11 @@ function updateProjectiles(dt: number) {
   }
 }
 
-function handleFire(address: string, directionX: number, directionY: number, directionZ: number) {
+function handleFire(address: string, directionX: number, directionY: number, directionZ: number, sequence=0) {
   const match = MatchState.get(matchEntity)
   const playerEntity = players.get(address)
   const state = playerEntity ? PlayerState.getMutableOrNull(playerEntity) : undefined
-  if (match.phase !== 'active' || !state?.alive) return sendResult(address, 'fire', false, 'Not active in this round')
+  if (match.phase !== 'active' || !state?.joined || !state.alive) return sendResult(address, 'fire', false, 'Not active in this round')
   const direction = safeDirection(directionX, directionY, directionZ)
   if (!direction) return sendResult(address, 'fire', false, 'Invalid aim vector')
   const weapon = isWeaponId(state.equippedWeapon) ? WEAPONS[state.equippedWeapon] : WEAPONS['pulse-rifle']
@@ -903,55 +993,114 @@ function handleFire(address: string, directionX: number, directionY: number, dir
   lastShotAt.set(address, now)
   playerNoise.set(address, { x: playerPosition.x, z: playerPosition.z, radius: 120, until: now + 2200 })
   const origin = Vector3.create(playerPosition.x, playerPosition.y + 1.35, playerPosition.z)
-  const effectiveRange=Math.max(weapon.range,90) // any hostile whose HUD life bar can be shown remains shootable
-  let closestDistance = effectiveRange + 1
-  let hitBot: Entity | undefined
-  let hitPlayer: string | undefined
-
-  for (const [entity, bot, transform] of engine.getEntitiesWith(BotState, Transform)) {
-    if (!bot.active || isInsideOutpost(transform.position)) continue
-    const aimCenter=Vector3.create(transform.position.x,transform.position.y+(bot.family==='mutant'?1.25:0),transform.position.z)
-    const test = pointToRayDistance(origin, direction, aimCenter)
-    if (test.distanceAlongRay <= effectiveRange && test.miss <= (bot.variant==='king-mutant'?3:bot.family==='mutant'?1.9:1.6) && test.distanceAlongRay < closestDistance) {
-      closestDistance = test.distanceAlongRay
-      hitBot = entity
-      hitPlayer = undefined
-    }
-  }
-  if (match.mode !== 'coop-bots') {
-    for (const [targetAddress, targetEntity] of players) {
-      if (targetAddress === address) continue
-      const target = PlayerState.getOrNull(targetEntity)
-      const position = getPlayerPosition(targetAddress)
-      if (!target?.joined || !target.alive || !position || isInsideOutpost(position)) continue
-      const test = pointToRayDistance(origin, direction, Vector3.create(position.x, position.y + 1, position.z))
-      if (test.distanceAlongRay <= weapon.range && test.miss <= 1 && test.distanceAlongRay < closestDistance) {
-        closestDistance = test.distanceAlongRay
-        hitBot = undefined
-        hitPlayer = targetAddress
-      }
-    }
-  }
-
-  const destination=hitBot?Transform.getOrNull(hitBot)?.position:hitPlayer?getPlayerPosition(hitPlayer):undefined
-  if(destination&&crossesWall(origin,destination)){hitBot=undefined;hitPlayer=undefined}
-  let headshot=false
-  if(hitBot){const bt=Transform.getOrNull(hitBot);if(bt){const head=Vector3.create(bt.position.x,bt.position.y+(BotState.get(hitBot).family==='mutant'?1.65:.35),bt.position.z);const ht=pointToRayDistance(origin,direction,head);headshot=ht.distanceAlongRay<=effectiveRange&&ht.miss<=.42}}
+  const earned=opsRecords.get(address)?.rp??0
+  const channels=earned>=110000?4:earned>=36000?2:0
   state.badgeGearUsedMask |= weapon.id==='pulse-rifle'?BADGE_GEAR.rifle:weapon.id==='rail-pistol'?BADGE_GEAR.pistol:BADGE_GEAR.shotgun
-  const earnedRP=opsRecords.get(address)?.rp??0
-  const companionChannels=earnedRP>=110000?4:earnedRP>=36000?2:0
-  const totalDamage=weapon.damage*(1+companionChannels)
-  const hit = hitBot ? applyDamageToBot(hitBot, totalDamage, address) : hitPlayer ? applyDamageToPlayer(hitPlayer, weapon.damage, address) : false
-  if(hit&&headshot){state.headshots+=1; announce('headshot',`HEADSHOT ${state.headshots}/100`,address)}
-  void room.send('weaponFired', { playerId: address, weapon: weapon.id })
-    sendResult(address, 'fire', true, hit ? `Hit for ${totalDamage}` : 'Shot fired')
+  const id=++shotSequence
+  rounds.set(id,{owner:address,position:origin,direction,weapon:weapon.id,range:Math.max(90,weapon.range),travel:0,damage:(weapon.damage+(state.workshopGun===weapon.id?5:0))*(1+channels)})
+  void room.send('weaponFired',{sequence,id,playerId:address,weapon:weapon.id,origin,direction})
+  sendResult(address,'fire',true,'Shot fired')
 }
 
+const damaged=new Map<number,number>()
+function damageMetro(index:number,amount:number){
+ const p=city[index]
+ if(!p?.hp||demolished.has(index)||isInsideOutpost(p))return
+ const hp=(damaged.get(index)??p.hp)-amount
+ if(hp>0){damaged.set(index,hp);return}
+ damaged.delete(index)
+ demolished.add(index)
+ MatchState.getMutable(matchEntity).destroyedCity=Array.from(demolished).join(',')
+}
+function buildBounds(e:Entity){
+ const t=Transform.get(e),kind=BuildState.get(e).kind,side=Math.abs(t.rotation.y*t.rotation.w)>.4
+ const wall=kind==='wall',floor=kind==='platform',ramp=kind==='ramp'
+ const w=wall||floor||ramp?4:kind==='bench'?2.65:kind==='bed'?1.65:1
+ const d=wall?.25:floor||ramp?4:kind==='bed'?2.65:1
+ return {...t.position,y:t.position.y-(floor?.1:0),w:side?d:w,d:side?w:d,h:wall||ramp?3.2:floor?.2:kind==='bed'?.9:1.65}
+}
+function damageBuild(e:Entity,amount:number){
+ const b=BuildState.getMutable(e)
+ if(isInsideOutpost(Transform.get(e).position))return
+ b.hp-=Math.ceil(amount)
+ if(b.hp<=0){builds.delete(b.buildId);engine.removeEntity(e)}
+}
+let shotSequence=0
+const rounds=new Map<number,{owner:string,position:Vector3,direction:Vector3,weapon:WeaponId,range:number,travel:number,damage:number}>()
+function advanceRounds(dt:number){
+  const match=MatchState.get(matchEntity)
+  if(match.phase!=='active'){rounds.clear();return}
+  for(const [id,r] of rounds){
+    const shooter=players.get(r.owner)
+    const player=shooter===undefined?undefined:PlayerState.getMutableOrNull(shooter)
+    if(!player?.joined){rounds.delete(id);continue}
+    const step=Math.min(r.range-r.travel,bulletSpeed(r.weapon)*dt)
+    const scenery=cityRay(r.position,r.direction,step)
+    let wall=Math.min(wallDistance(r.position,r.direction,step),scenery.distance)
+    let built:Entity|undefined
+    for(const e of builds.values()){
+      const d=boxRange(buildBounds(e),r.position,r.direction,step)
+      if(d<wall){wall=d;built=e}
+    }
+    let distance=Math.min(step,wall),part='',victim='',enemy:Entity|undefined,critical=false
+    for(const [entity,bot,t] of engine.getEntitiesWith(BotState,Transform)){
+      if(!bot.active||isInsideOutpost(t.position))continue
+      const test=hitZone(r.position,r.direction,distance,t,bot.variant)
+      if(!test||test.distance>=wall)continue
+      distance=test.distance;part=test.zone.part;critical=test.zone.critical;enemy=entity
+    }
+    const weapon=WEAPONS[r.weapon]
+    if(match.mode!=='coop-bots')for(const [address,e] of players){
+      if(address===r.owner)continue
+      const target=PlayerState.getOrNull(e),p=getPlayerPosition(address)
+      if(!target?.joined||!target.alive||!p||isInsideOutpost(p))continue
+      const center=Vector3.create(p.x,p.y+1,p.z)
+      const test=pointToRayDistance(r.position,r.direction,center)
+      if(test.miss>1)continue
+      const d=Math.max(0,test.distanceAlongRay-Math.sqrt(1-test.miss*test.miss))
+      if(d>=distance||d+r.travel>weapon.range)continue
+      distance=d;enemy=undefined;victim=address;part='player';critical=false
+    }
+    r.position=Vector3.add(r.position,Vector3.scale(r.direction,distance))
+    r.travel+=distance
+    if(enemy===undefined&&!victim&&wall===Infinity&&r.travel<r.range-.0001)continue
+    rounds.delete(id)
+    let variant='',sever=false,body=r.position,yaw=0
+    if(enemy!==undefined){
+      const bot=BotState.get(enemy),t=Transform.getMutable(enemy)
+      variant=bot.variant
+      body=Vector3.clone(t.position)
+      yaw=2*Math.atan2(t.rotation.y,t.rotation.w)*180/Math.PI
+      const damage=r.damage*(critical?2:1)
+      sever=bot.family==='mutant'&&detachable(part)&&damage>=bot.hp
+      applyDamageToBot(enemy,damage,r.owner)
+      if(sever)t.scale=Vector3.create(.001,.001,.001)
+      if(part==='head')player.headshots++
+      if(critical)announce('critical',(part==='head'?'HEADSHOT':'CORE HIT')+'  x2  •  '+damage+' DMG',r.owner)
+    }else if(victim)applyDamageToPlayer(victim,weapon.damage,r.owner)
+    else if(wall!==Infinity){
+      part='wall'
+      if(built!==undefined)damageBuild(built,r.damage)
+      else if(scenery.distance===wall)damageMetro(scenery.index,r.damage)
+    }
+    void room.send('roundImpact',{id,position:r.position,direction:r.direction,variant,part,critical,sever,body,yaw})
+  }
+}
 let explosiveDamageSource = ''
 function explodeBomb(entity: Entity, bomb: ReturnType<typeof BombState.getMutable>) {
   const transform = Transform.getMutableOrNull(entity)
   if (!transform || bomb.phase !== 'thrown') return
   bomb.phase = 'blast'
+  const force=(d:number)=>260*Math.max(0,1-d/BOMB.blastRadius)
+  city.forEach((p,i)=>{
+    if(!p.hp||demolished.has(i))return
+    const damage=force(distanceToBox(p,transform.position))
+    if(damage>0)damageMetro(i,damage)
+  })
+  for(const e of builds.values()){
+    const damage=force(distanceToBox(buildBounds(e),transform.position))
+    if(damage>0)damageBuild(e,damage)
+  }
   bomb.expiresAt = Date.now() + 520
   transform.scale = Vector3.create(0.4, 0.4, 0.4)
   MeshRenderer.setSphere(entity)
@@ -963,7 +1112,7 @@ function explodeBomb(entity: Entity, bomb: ReturnType<typeof BombState.getMutabl
     const player = PlayerState.getOrNull(playerEntity), position = getPlayerPosition(address)
     if (!player?.alive || !position || isInsideOutpost(position)) continue
     const distance = Vector3.distance(transform.position, position)
-    if (distance <= BOMB.blastRadius) applyDamageToPlayer(address, Math.max(12, Math.round(BOMB.maxDamage * (1 - distance / BOMB.blastRadius))), bomb.ownerId)
+    if (distance <= BOMB.blastRadius) applyDamageToPlayer(address, Math.max(12, Math.round(BOMB.maxDamage * (1 - distance / BOMB.blastRadius))), bomb.ownerId,'blast',transform.position)
   }
   for (const [botEntity, bot, botTransform] of engine.getEntitiesWith(BotState, Transform)) {
     if (!bot.active) continue
@@ -1010,47 +1159,119 @@ function updateBombs(dt: number) {
       bomb.velocityY -= 9.8 * dt
       const velocity = Vector3.create(bomb.velocityX, bomb.velocityY, bomb.velocityZ)
       const next = Vector3.add(transform.position, Vector3.scale(velocity, dt))
-      if (next.y <= .35) { next.y = .35; bomb.velocityY = Math.abs(bomb.velocityY) * .28; bomb.velocityX *= .72; bomb.velocityZ *= .72 }
+      const surface=Math.max(.12,mutantSurfaceY(next)+.16)
+      if(cityAt(next.x,next.z)&&cityRay(transform.position,Vector3.normalize(velocity),Vector3.length(velocity)*dt).index>=0){
+        next.x=transform.position.x;next.z=transform.position.z
+        bomb.velocityX*=-.28;bomb.velocityZ*=-.28
+      }
+      if (next.y <= surface) { next.y = surface; bomb.velocityY = Math.abs(bomb.velocityY) * .28; bomb.velocityX *= .72; bomb.velocityZ *= .72 }
       transform.position = next
       transform.rotation = Quaternion.fromEulerDegrees(now * .22, now * .31, now * .17)
     } else if (bomb.phase === 'blast') {
       const remaining = Math.max(0, bomb.expiresAt - now), life = 1 - remaining / 520
-      const size = .4 + Math.sin(Math.min(1, life) * Math.PI) * BOMB.blastRadius * .8
+      const size = Math.max(.001,.4*(1-life))
       transform.scale = Vector3.create(size, size, size)
       if (now >= bomb.expiresAt) { engine.removeEntity(entity); thrownBombs.delete(bombId) }
     }
   }
 }
 
-function handleBuild(address: string, kindValue: string, x: number, y: number, z: number, yaw: number) {
+function jetBoost(address:string,request:number){
+ const entity=players.get(address),p=entity?PlayerState.getMutableOrNull(entity):undefined
+ const pos=getPlayerPosition(address),now=Date.now()
+ if(!p?.joined||!p.alive||!p.jetpack||p.gas<10||!pos||isInsideOutpost(pos)||pos.y>45||
+    MatchState.get(matchEntity).phase!=='active'||now<(boostReady.get(address)??0))return
+ boostReady.set(address,now+700)
+ p.gas-=10
+ p.boostId=request
+ executeTask(()=>savePlayer(address))
+}
+function handleBuild(address: string, kindValue: string, x: number, y: number, z: number, yaw: number,style=0) {
   const match = MatchState.get(matchEntity)
   const playerEntity = players.get(address)
   const player = playerEntity ? PlayerState.getMutableOrNull(playerEntity) : undefined
   const playerPosition = getPlayerPosition(address)
   if (match.phase !== 'active' || !player?.alive || !playerPosition) return sendResult(address, 'build', false, 'Building is unavailable')
   if (isInsideOutpost(playerPosition)) return sendResult(address, 'build', false, 'Building is disabled inside the Outpost')
-  if (!isBuildKind(kindValue)) return sendResult(address, 'build', false, 'Unknown structure')
-  if ((buildCounts.get(address) ?? 0) >= GAME.maxBuildsPerPlayer) return sendResult(address, 'build', false, 'Build limit reached')
-  const requested = Vector3.create(x, Math.max(0.5, Math.min(y, 10)), z)
-  if (x < 2 || x > GAME.arenaSize - 2 || z < 2 || z > GAME.arenaSize - 2 || Vector3.distance(playerPosition, requested) > 9) {
-    return sendResult(address, 'build', false, 'Build closer to your position')
+  if(![x,y,z,yaw].every(Number.isFinite))return
+  const reject=(message:string)=>sendResult(address,'build',false,message)
+  function atDesk(){
+    for(const e of builds.values()){
+      const b=BuildState.get(e),p=Transform.get(e).position
+      if(b.ownerId===address&&b.kind==='bench'&&Math.abs(p.y-playerPosition!.y)<2.4&&Vector3.distance(p,playerPosition!)<=4)return true
+    }
+    return false
   }
-  const snapped = Vector3.create(Math.round(x / 2) * 2, requested.y, Math.round(z / 2) * 2)
-  const stackKey=`${address}:${kindValue}:${snapped.x}:${snapped.z}:${Math.round(yaw/15)*15}`, level=buildStacks.get(stackKey)??0
-  const baseY=kindValue==='wall'?1.335:kindValue==='ramp'?1.404:1.48
-  const stepY=kindValue==='wall'?3.115:kindValue==='ramp'?3.208:.289
-  snapped.y=baseY+level*stepY
-  if(level===0 && coversPickup(snapped))return sendResult(address,'build',false,'Move the build away from the pickup')
-  buildStacks.set(stackKey,level+1)
+  if(kindValue==='forge'){
+    if(!player.researchLevel||!atDesk())return reject('Stand within 4 m of your workshop desk')
+    if(!isWeaponId(player.equippedWeapon)||player.materials<10)return reject('Requires 10 materials')
+    const weapon=WEAPONS[player.equippedWeapon]
+    player.materials-=10
+    player.workshopGun=weapon.id
+    player[weapon.magazineField]=weapon.magazine
+    executeTask(()=>savePlayer(address))
+    return sendResult(address,'build',true,'MK II '+weapon.id+' fabricated • +5 damage vs enemies • full magazine')
+  }
+  if(kindValue==='undo'){
+    for(const [id,e] of Array.from(builds.entries()).reverse()){
+      if(BuildState.get(e).ownerId!==address)continue
+      if(Vector3.distance(playerPosition,Transform.get(e).position)>32)return reject('Move closer to your last piece')
+      const refund=BuildState.get(e).kind
+      builds.delete(id);engine.removeEntity(e)
+      player.buildStock++
+      if(refund==='bed'||refund==='chair')player.materials+=refund==='bed'?4:2
+      executeTask(()=>savePlayer(address))
+      return sendResult(address,'build',true,'Last piece removed')
+    }
+    return reject('Nothing to undo')
+  }
+  if(!isBuildKind(kindValue)||!Number.isInteger(y)||y<0||y>=storeys)return reject('Invalid blueprint')
+  if(!player.buildStock)return reject('Collect build kits during missions')
+  if(![0,1,2].includes(style))return reject('Unknown design')
+  const plan=blueprint(kindValue,x,z,yaw,y),snapped=plan.position
+  if(plan.furniture&&(!plan.yard||!player.researchLevel))return reject('Place a first floor on Base Island to unlock Research I')
+  const cost=kindValue==='chair'?2:kindValue==='bed'?4:0
+  if(cost&&(!atDesk()||player.materials<cost))return reject('Stand at your workshop with '+cost+' materials')
+  yaw=plan.yaw
+  if(plan.ground<0||isInsideOutpost(snapped)||protectedApproach(snapped)||Vector3.distance(playerPosition,snapped)>10)return reject('Choose nearby buildable ground')
+  if(y>0&&!plan.yard)return reject('Upper floors require the construction island')
+  if(y===0&&coversPickup(snapped))return reject('Keep pickups accessible')
+  let supported=y===0&&!plan.furniture,count=0
+  for(const e of builds.values()){
+    const t=Transform.get(e),b=BuildState.get(e),p=t.position
+    if(b.ownerId===address&&inYard(p.x,p.z)===plan.yard)count++
+    const distance=Math.hypot(p.x-snapped.x,p.z-snapped.z),rise=plan.deck-p.y
+    if(distance<.1&&Math.abs(rise)<.3&&b.kind===kindValue)return reject('Already occupied')
+    if(plan.furniture){
+      if(distance<.1&&Math.abs(rise)<.3){
+        if(b.kind!=='platform')return reject('Floor space occupied')
+        if(b.ownerId===address)supported=true
+      }
+      continue
+    }
+    if(kindValue==='ramp'&&distance<.1&&Math.abs(rise)<.3&&b.kind!=='platform')return reject('Floor space occupied')
+    if(b.ownerId===address&&((rise>3&&rise<3.4&&distance<=4.1&&(b.kind==='ramp'||b.kind==='wall'))||
+       (Math.abs(rise)<.3&&distance<=4.1&&b.kind==='platform')))supported=true
+  }
+  if(!supported)return reject('Place a supporting wall, ramp or adjacent floor first')
+  if(count>=(plan.yard?96:GAME.maxBuildsPerPlayer)||builds.size>=384)return reject('Build limit reached')
   const entity = engine.addEntity()
   Transform.create(entity, { position: snapped, scale: Vector3.One(), rotation: Quaternion.fromEulerDegrees(0, yaw, 0) })
-  GltfContainer.create(entity,{src:kindValue==='wall'?'assets/Models/BuildWall.glb':kindValue==='ramp'?'assets/Models/BuildRamp.glb':'assets/Models/BuildFloor.glb',visibleMeshesCollisionMask:ColliderLayer.CL_POINTER|ColliderLayer.CL_PHYSICS,invisibleMeshesCollisionMask:ColliderLayer.CL_POINTER|ColliderLayer.CL_PHYSICS})
+  const walls=['assets/Models/YardWall.glb','assets/Models/ConcreteWall.glb','assets/Models/RuinedWall.glb']
+  const floors=['assets/Models/YardFloor.glb','assets/Models/ConcreteFloor.glb','assets/Models/RuinedFloor.glb']
+  GltfContainer.create(entity,{src:kindValue==='bench'?'assets/Models/YardBench.glb':kindValue==='chair'?'assets/Models/YardChair.glb':kindValue==='bed'?'assets/Models/YardBed.glb':kindValue==='wall'?walls[style]:kindValue==='ramp'?'assets/Models/YardRamp.glb':floors[style],visibleMeshesCollisionMask:ColliderLayer.CL_POINTER|ColliderLayer.CL_PHYSICS,invisibleMeshesCollisionMask:ColliderLayer.CL_POINTER|ColliderLayer.CL_PHYSICS})
   const buildId = `build-${MatchState.get(matchEntity).round}-${nextBuildId++}`
   BuildState.create(entity, { buildId, ownerId: address, kind: kindValue, hp: 150 })
   syncEntity(entity, [Transform.componentId, GltfContainer.componentId, BuildState.componentId])
   builds.set(buildId, entity)
-  buildCounts.set(address, (buildCounts.get(address) ?? 0) + 1)
-  // Project Exodus v13: building materials are infinite; do not decrement on placement.
+  player.buildStock--
+  player.materials-=cost
+  const unlock=!player.researchLevel&&plan.yard&&kindValue==='platform'&&y===0
+  if(unlock)player.researchLevel=1
+  executeTask(()=>savePlayer(address))
+  if(unlock){
+    return sendResult(address,'build',true,'RESEARCH I • Workshop desk, MK II weapons and furniture unlocked')
+  }
   sendResult(address, 'build', true, `${kindValue} deployed`)
 }
 
@@ -1064,7 +1285,29 @@ function collectNearbyLoot(requester:string,id:string) {
       const player = PlayerState.getMutableOrNull(playerEntity)
       const position = getPlayerPosition(address)
       if (requester!==address||!player?.joined || !player.alive || !position || Math.abs(position.y-lootTransform.position.y)>4||crossesWall(position,lootTransform.position)|| Math.hypot(position.x-lootTransform.position.x, position.z-lootTransform.position.z) > 4.5) continue
-      if (lootState.kind === 'life-credit') player.lifeCredits += lootState.amount
+      if(lootState.kind==='build-kit'){
+        const match=MatchState.get(matchEntity)
+        if(match.mode==='pvp'||match.phase!=='active'||missionAdvanceAt)return
+        const key=missionKey(address),slot=lootId.split('-').pop()!
+        const history=partsByPlayer.get(address)??{},claimed=history[key]??[]
+        if(claimed.length>=6||claimed.includes(slot))return
+        history[key]=[...claimed,slot]
+        partsByPlayer.set(address,history)
+        player.buildStock++
+        player.lootCollected++
+        syncParts(address)
+        sendResult(address,'build',true,'Build material +1  •  '+player.missionParts+'/6  •  Stored '+player.buildStock)
+        executeTask(()=>savePlayer(address))
+        return // Other squad members can collect the same crate.
+      }
+      if(lootState.kind==='jetpack'){
+        if(player.jetpack)return
+        player.jetpack=true
+        player.gas=Math.min(100,player.gas+60)
+      }else if(lootState.kind==='gas'){
+        if(player.gas>=100)return
+        player.gas=Math.min(100,player.gas+lootState.amount)
+      }else if (lootState.kind === 'life-credit') player.lifeCredits += lootState.amount
       else if (lootState.kind === 'materials' || lootState.kind === 'contaminated-material' || lootState.kind === 'electronic-component') player.materials += lootState.amount
       else if (lootState.kind === 'ammo-shotgun') player.ammoShotgun += lootState.amount
       else if (lootState.kind === 'ammo-pistol') player.ammoPistol += lootState.amount
@@ -1082,9 +1325,10 @@ function collectNearbyLoot(requester:string,id:string) {
       if((player.lootCollected % 25)===0){player.legendaryLoot += 1; announce('legendary-loot',`LEGENDARY LOOT FOUND ${player.legendaryLoot}/5`,address)}
       lootState.active = false
       Transform.getMutable(lootEntity).position.y = -20
-      const label = lootState.kind.replace('ammo-', '').replace('-', ' ')
+      const label = lootState.kind.startsWith('ammo-') ? lootState.kind.slice(5).toUpperCase()+' AMMO' : lootState.kind.replace('-', ' ')
       announce('loot', `Collected ${lootState.amount} ${label}`, address)
       loot.delete(lootId)
+      if(lootState.kind==='gas'||lootState.kind==='jetpack')engine.removeEntity(lootEntity)
       executeTask(()=>savePlayer(address))
       break
     }
@@ -1107,10 +1351,16 @@ function probeBlocked(e:Entity,max:number){const h=RaycastResult.getOrNull(e)?.h
 // Do not use generic downward raycasts here: they can hit roofs/upper GLB geometry and lift enemies into the air.
 // The shared terrain profile matches the authored IslandTerrain/bridge root heights and only drops to water
 // after a normal Mutant has actually left valid island/bridge ground during an acquired chase.
-function groundedMutantY(_owner:Entity,position:Vector3){return mutantSurfaceY(position)}
+function groundedMutantY(owner:Entity,position:Vector3){
+  return mutantFootY(position,BotState.getOrNull(owner)?.variant==='king-mutant')
+}
 function mutantPhysicsStep(entity:Entity,position:Vector3,direction:Vector3,step:number){
   const road=deckMotion(position,direction,step)
   if(road)return groundStep(entity,position,Vector3.create(road.x,position.y,road.z),true)
+  if(nearStep(position,direction)){
+    const candidate=Vector3.add(position,Vector3.scale(direction,step))
+    return groundStep(entity,position,candidate,false,true)
+  }
   const candidate=probeStep(entity,position,direction,step)
   return groundStep(entity,position,candidate)
 }
@@ -1141,7 +1391,9 @@ function moveEnemy(entity:Entity, transform: ReturnType<typeof Transform.getMuta
   const nav=!airborne&&state.variant==='king-mutant'?mutantNavigationTarget(transform.position,rawTarget):rawTarget
   const desired = Vector3.create(nav.x, airborne ? target.y : transform.position.y, nav.z)
   const direction = Vector3.normalize(Vector3.subtract(desired, transform.position))
-  const step=Math.min(speed*Math.min(dt,0.25),0.32)
+  const distance=Vector3.distance(desired,transform.position)
+  if(distance<.01)return
+  const step=Math.min(distance,speed*Math.min(dt,.1),.9)
   let next = Vector3.add(transform.position, Vector3.scale(direction, step))
   if(!airborne) {
     next=mutantPhysicsStep(entity,transform.position,direction,step)
@@ -1150,21 +1402,23 @@ function moveEnemy(entity:Entity, transform: ReturnType<typeof Transform.getMuta
     // King Mutant is a territorial island guard: it may patrol/chase/shoot, but never leaves its spawn island.
     const home=MUTANT_ISLAND_GROUND.reduce((best,z)=>Math.hypot(state.homeX-z.x,state.homeZ-z.z)<Math.hypot(state.homeX-best.x,state.homeZ-best.z)?z:best,MUTANT_ISLAND_GROUND[0])
     const dx=(next.x-home.x)/home.rx,dz=(next.z-home.z)/home.rz
-    if(dx*dx+dz*dz>.68){
+    // Use the expanded playable shoreline, keeping bosses off the bridges.
+    const limit=1.55
+    if(dx*dx+dz*dz>limit||isOnMutantBridge(next)||(!isOnMutantIslandGround(next)&&isOnMutantIslandGround(transform.position))){
       const homeDirection=Vector3.normalize(Vector3.create(state.homeX-transform.position.x,0,state.homeZ-transform.position.z))
       transform.rotation=Quaternion.lookRotation(Vector3.length(homeDirection)<.01?Vector3.Forward():homeDirection)
       return
     }
   }
-  if (isInsideOutpost(next)) {
-    const away = Vector3.normalize(Vector3.create(next.x - OUTPOST_ZONE.centerX, 0, next.z - OUTPOST_ZONE.centerZ))
-    const fallback = Vector3.length(away) < .01 ? Vector3.create(1, 0, 0) : away
-    next = Vector3.create(
-      OUTPOST_ZONE.centerX + fallback.x * (OUTPOST_ZONE.halfWidth + 2),
-      next.y,
-      OUTPOST_ZONE.centerZ + fallback.z * (OUTPOST_ZONE.halfDepth + 2)
-    )
+  // Slide along the safe-zone edge without snapping to a projected point.
+  if(protectedApproach(next))return
+  if(isInsideOutpost(next)){
+    const side=entity%2?1:-1
+    const tangent=Vector3.create(-direction.z*side,0,direction.x*side)
+    next=airborne?Vector3.add(transform.position,Vector3.scale(tangent,step)):mutantPhysicsStep(entity,transform.position,tangent,step)
+    if(isInsideOutpost(next)||protectedApproach(next))return
   }
+  if(airborne&&crossesWall(transform.position,next))return
   transform.position.x = Math.max(2, Math.min(GAME.arenaSize - 2, next.x))
   transform.position.z = Math.max(2, Math.min(GAME.arenaSize - 2, next.z))
   if (airborne) transform.position.y = Math.max(5, Math.min(13, next.y || 7))
@@ -1204,7 +1458,7 @@ function clearEnemy(entity:Entity){
   const probes=mutantProbes.get(entity)
   if(probes)for(const ray of [probes.f,probes.l,probes.r])engine.removeEntity(ray)
   mutantProbes.delete(entity);probeRefresh.delete(entity);mutantWallAvoid.delete(entity)
-  kingChargeReadyAt.delete(id);kingChargeUntil.delete(id);kingChargeHit.delete(id)
+  kingChargeReadyAt.delete(id);rushes.delete(entity);swings.delete(entity);followThrough.delete(entity)
   kingAnimationState.delete(id);kingAttackFlip.delete(id)
   const eye=enemyEyes.get(id)
   if(eye!==undefined)lastEyeStyle.delete(eye)
@@ -1213,9 +1467,37 @@ function clearEnemy(entity:Entity){
   engine.removeEntityWithChildren(entity)
 }
 function removeFallen(now:number){
-  for(const [entity,deadline] of fallen)if(now>=deadline)clearEnemy(entity)
+  for(const [entity,deadline] of fallen){
+    if(now>=deadline){clearEnemy(entity);continue}
+    const left=deadline-now
+    const dead=BotState.getOrNull(entity)
+    if(dead?.family==='mutant'&&left>=500){
+      const pose=Transform.getMutableOrNull(entity)
+      const age=(dead.variant==='king-mutant'?3800:3000)-left
+      if(pose&&pose.scale.x>.002&&age<850){
+        // Absorb the hit, twist off balance, then settle into the knockout clip.
+        const phase=Math.min(1,age/790),side=entity%2?1:-1
+        const yaw=2*Math.atan2(pose.rotation.y,pose.rotation.w)*180/Math.PI
+        const kick=Math.sin(phase*Math.PI)*(1-phase)
+        pose.rotation=Quaternion.fromEulerDegrees(-18*kick,yaw,side*14*kick)
+        if(pose.position.y>groundedMutantY(entity,pose.position)+.02)
+          pose.position.y=Math.max(groundedMutantY(entity,pose.position),pose.position.y-.25)
+      }
+    }
+    if(left<500){
+      const pose=Transform.getMutableOrNull(entity)
+      if(pose&&pose.scale.x>.002){
+        const base=BotState.getOrNull(entity)?.variant==='king-mutant'?10:1
+        const u=left/500,s=base*u*u*(3-2*u)
+        // Sink into the floor at the end of the knockout instead of popping out.
+        pose.position.y=mutantSurfaceY(pose.position)-.75*(1-u)*(1-u)
+        pose.scale=Vector3.create(s,s,s)
+      }
+    }
+  }
 }
 
+const nextDroneVolley=new Map<string,number>()
 function updateBots(dt: number) {
   beginCrowd()
   for(const [id,state,t] of engine.getEntitiesWith(BotState,Transform)){
@@ -1225,12 +1507,13 @@ function updateBots(dt: number) {
   updateProjectiles(dt)
   processBackupCalls(now)
   // Resolve avatar transforms once per AI tick, then reuse them across bots.
+  const attackers=new Map<string,number>()
   const targets = new Map<string, Vector3>()
   for (const [avatar, identity] of engine.getEntitiesWith(PlayerIdentityData)) {
     const address = normalizeAddress(identity.address)
     if (!players.has(address)) continue
     const position = Transform.getOrNull(avatar)?.position
-    if (position && !isInsideOutpost(position)) targets.set(address, position)
+    if (position && !isInsideOutpost(position)&&!protectedApproach(position)) targets.set(address, position)
   }
   for (const [entity, readonlyBot, readonlyTransform] of engine.getEntitiesWith(BotState, Transform)) {
     if (!readonlyBot.active) continue
@@ -1246,105 +1529,170 @@ function updateBots(dt: number) {
       const seen = distance <= bot.detection * (bot.family === 'mutant' ? 1.35 : 1)
       if ((seen || heard) && distance < targetDistance) { targetId = address; targetPosition = position; targetDistance = distance }
     }
-    if(bot.variant==='king-mutant'&&motion.leap(entity,transform,now>=(kingChargeUntil.get(bot.botId)??0)?targetPosition:undefined,now,
-       ()=>playKingAnimation(entity,bot.botId,'Jump',true),()=>playKingAnimation(entity,bot.botId,'Walk',true)))continue
+    if(bot.variant==='king-mutant'&&motion.leap(entity,transform,!rushes.has(entity)&&now>=bot.attackReadyAt?targetPosition:undefined,now,
+      ()=>playKingAnimation(entity,bot.botId,'Jump',true),
+      to=>{
+        bot.aiState='attack'
+        bot.attackReadyAt=now+1000
+        playKingAnimation(entity,bot.botId,'Attack 2',true)
+        followThrough.set(entity,now+540)
+        for(const [address,pos] of targets){
+          const victim=PlayerState.getOrNull(players.get(address)!)
+          if(victim?.joined&&victim.alive&&slamHits(to,pos))applyDamageToPlayer(address,bot.damage,bot.botId,'slam')
+        }
+        spawnImpactFx(to,false)
+      },
+      to=>{bot.aiState='slam';bot.lastKnownX=to.x;bot.lastKnownZ=to.z}
+    ))continue
+    if(bot.variant==='king-mutant'){
+      transform.position.y=mutantFootY(transform.position,true)
+      // The long tail of Get Hit sinks almost a metre. Leave it after the flinch.
+      if(kingAnimationState.get(bot.botId)==='Get Hit'&&now>=bot.stateUntil)playKingAnimation(entity,bot.botId,'Idle')
+    }
     // Hostiles never acquire another hostile as a target; only live players are valid targets.
 
+    let formation=0
+    if(targetPosition&&bot.family==='mutant'&&bot.variant!=='king-mutant'){
+      formation=attackers.get(targetId)??0
+      attackers.set(targetId,formation+1)
+    }
     if (targetPosition) {
-      if(bot.family==='mutant' && bot.variant!=='king-mutant' && mutantWalkStates.get(bot.botId)===true){playMutantEmote(entity,bot.botId,'run');mutantWalkStates.set(bot.botId,false)}
+      if(bot.family==='mutant' && bot.variant!=='king-mutant' && mutantWalkStates.get(bot.botId)!==false){playMutantEmote(entity,bot.botId,'run');mutantWalkStates.set(bot.botId,false)}
       bot.targetId = targetId; bot.lastKnownX = targetPosition.x; bot.lastKnownZ = targetPosition.z; bot.lastSeenAt = now
-      if (bot.aiState === 'patrol' || bot.aiState === 'return' || bot.aiState === 'search') { bot.aiState = 'alert'; bot.stateUntil = now + (bot.family === 'mutant' ? 60 : 130); setEnemyEye(bot.botId, 'alert'); if (bot.family === 'drone' && players.has(targetId)) scheduleBackup(bot, now) }
+      if (bot.aiState === 'patrol' || bot.aiState === 'return' || bot.aiState === 'search') { bot.aiState = 'alert'; bot.stateUntil = now + (bot.family === 'mutant' ? 120 : 260+entity%240); setEnemyEye(bot.botId, 'alert'); if (bot.family === 'drone' && players.has(targetId)) scheduleBackup(bot, now) }
     } else if (bot.targetId && now - bot.lastSeenAt < 9000) {
-      if(bot.family==='mutant' && bot.variant!=='king-mutant' && mutantWalkStates.get(bot.botId)===true){playMutantEmote(entity,bot.botId,'run');mutantWalkStates.set(bot.botId,false)}
+      if(bot.family==='mutant' && bot.variant!=='king-mutant' && mutantWalkStates.get(bot.botId)!==false){playMutantEmote(entity,bot.botId,'run');mutantWalkStates.set(bot.botId,false)}
       targetPosition = Vector3.create(bot.lastKnownX, transform.position.y, bot.lastKnownZ); targetDistance = Math.hypot(transform.position.x-targetPosition.x,transform.position.z-targetPosition.z); bot.aiState = 'search'
     } else {
+      swings.delete(entity);rushes.delete(entity)
       bot.targetId = ''
-      const phase = (now / (bot.variant === 'king-mutant' ? 1250 : 1450) + Number(bot.botId.replace(/\D/g, ''))) % (Math.PI * 2)
-      const patrolRadius = bot.variant === 'king-mutant' ? 18 : bot.family === 'mutant' ? 90 : 10
+      const phase=motion.angle(entity,now*.38)
+      const patrolRadius=bot.variant==='king-mutant'?12:bot.airborne?10:16
       const patrolTarget = Vector3.create(bot.homeX + Math.sin(phase) * patrolRadius, bot.airborne ? 7 + Math.sin(phase * 1.7) * 2 : transform.position.y, bot.homeZ + Math.cos(phase) * patrolRadius)
       bot.aiState = Vector3.distance(transform.position, patrolTarget) < 2 ? 'idle' : 'patrol'; if(bot.family==='mutant' && bot.variant!=='king-mutant' && mutantWalkStates.get(bot.botId)!==true){playMutantEmote(entity,bot.botId,ZOMBIE_WALK_EMOTE);mutantWalkStates.set(bot.botId,true)} if(bot.variant==='king-mutant')playKingAnimation(entity,bot.botId,bot.aiState==='idle'?'Idle':'Walk'); setEnemyEye(bot.botId, bot.aiState)
       moveEnemy(entity, transform, patrolTarget, bot.speed * (bot.family === 'mutant' ? 0.58 : 0.35), dt, bot.airborne)
       continue
     }
 
-    if (bot.stateUntil > now && bot.aiState === 'alert' && bot.family === 'drone') continue
-    const range = bot.variant==='king-mutant'?12:(bot.family==='mutant'?2.15:(ENEMIES[bot.variant as EnemyVariant]?.range ?? 2))
-    const ranged = bot.variant==='king-mutant' || bot.family === 'drone'
-    // Keep Mutants and Kings oriented toward their living target, regardless of flank/path direction.
-    const aligned=bot.variant==='king-mutant'&&alignedForCharge(transform.position,transform.rotation,targetPosition)
-    if(targetPosition&&players.has(targetId)&&bot.family==='mutant')faceGroundEnemyToPlayer(transform,targetPosition)
-    if(bot.variant==='king-mutant'&&targetPosition&&players.has(targetId)&&targetDistance<=10){
-      if(now>=(kingChargeReadyAt.get(bot.botId)??0)&&targetDistance>2.3&&aligned){
-        kingChargeReadyAt.set(bot.botId,now+6200)
-        kingChargeUntil.set(bot.botId,now+1300)
-        kingChargeHit.delete(bot.botId)
-        playKingAnimation(entity,bot.botId,'Walk',true)
-      }
-      if(now<(kingChargeUntil.get(bot.botId)??0)){
-        const before=Vector3.clone(transform.position)
-        moveEnemy(entity,transform,targetPosition,bot.speed*3.2,dt,false)
-        faceGroundEnemyToPlayer(transform,targetPosition)
-        const moved=Math.hypot(transform.position.x-before.x,transform.position.z-before.z)
-        const contact=Math.hypot(transform.position.x-targetPosition.x,transform.position.z-targetPosition.z)
-        if(contact<=2.25&&!kingChargeHit.has(bot.botId)&&moved>.01){
-          bot.aiState='attack'
-          bot.attackReadyAt=now+520
-          playKingAnimation(entity,bot.botId,'Attack 2',true)
-          applyDamageToPlayer(targetId,Math.max(4,Math.round(bot.damage*1.3)),bot.botId)
-          kingChargeHit.add(bot.botId)
-          kingChargeUntil.set(bot.botId,0)
+    const recovery=followThrough.get(entity)
+    if(recovery!==undefined){
+      if(now<recovery){
+        if(bot.variant!=='king-mutant'){
+          const u=Math.max(0,Math.min(1,(recovery-now)/300))
+          const yaw=Math.atan2(targetPosition.x-transform.position.x,targetPosition.z-transform.position.z)*180/Math.PI
+          const swing=Math.sin(Math.PI*u)
+          transform.rotation=Quaternion.fromEulerDegrees(12*swing,yaw+(entity%2?-1:1)*22*swing,0)
         }
-        continue // Charge is an alternative attack, not an extra projectile on the same tick.
+        continue
+      }
+      followThrough.delete(entity)
+      if(bot.variant==='king-mutant')playKingAnimation(entity,bot.botId,'Walk')
+      else playMutantEmote(entity,bot.botId,'run')
+    }
+    const king=bot.variant==='king-mutant'
+    const melee=!king&&!bot.airborne
+    if(!targetId){
+      // Investigating a last known position never authorizes a strike.
+      swings.delete(entity)
+      rushes.delete(entity)
+      if(targetDistance>1)moveEnemy(entity,transform,targetPosition,bot.speed*.7,dt,bot.airborne)
+      else bot.lastSeenAt=0
+      continue
+    }
+    const timing=swingTiming(bot.variant)
+    const range=king?12:melee?timing.reach:ENEMIES[bot.variant as EnemyVariant].range
+    const clear=targetDistance<=range&&!crossesWall(transform.position,targetPosition)
+    const swing=swings.get(entity)
+    if(swing){
+      if(now<swing.at){
+        // Pull the striking shoulder back, then commit to the locked direction.
+        const progress=1-(swing.at-now)/timing.windup
+        const side=entity%2?1:-1
+        const yaw=Math.atan2(swing.aim.x-transform.position.x,swing.aim.z-transform.position.z)*180/Math.PI
+        const turn=(bot.variant==='berserker-mutant'?23:13)*Math.sin(Math.PI*progress)
+        if(progress>.55&&targetDistance>1.55)moveEnemy(entity,transform,swing.aim,bot.variant==='stalker-mutant'?4.2:2.8,dt,false)
+        transform.rotation=Quaternion.fromEulerDegrees(7*Math.sin(progress*Math.PI),yaw+side*turn,-side*turn*.22)
+        continue
+      }
+      swings.delete(entity)
+      if(swing.target===targetId&&now-swing.at<250&&clear&&inStrikeArc(transform.position,swing.aim,targetPosition,range))
+        applyDamageToPlayer(targetId,Math.max(1,Math.round(bot.damage*.45)),bot.botId)
+      followThrough.set(entity,now+Math.min(320,timing.recovery*.45))
+      continue
+    }
+    if(bot.aiState==='alert'&&bot.stateUntil>now)continue
+    const aligned=king&&alignedForCharge(transform.position,transform.rotation,targetPosition)
+    if(king){
+      const rush=rushes.get(entity)
+      if(rush){
+        faceGroundEnemyToPlayer(transform,rush.aim)
+        if(now<rush.start)continue
+        const left=Math.hypot(transform.position.x-rush.aim.x,transform.position.z-rush.aim.z)
+        if(left>.45&&now<rush.start+850&&rush.target===targetId){
+          playKingAnimation(entity,bot.botId,'Walk')
+          moveEnemy(entity,transform,rush.aim,17,dt,false)
+          if(!inStrikeArc(transform.position,rush.aim,targetPosition,2.25)||crossesWall(transform.position,targetPosition))continue
+          applyDamageToPlayer(targetId,Math.round(bot.damage*1.3),bot.botId,'charge')
+          playKingAnimation(entity,bot.botId,'Attack 2',true)
+        }
+        rushes.delete(entity)
+        bot.attackReadyAt=now+750
+        continue
+      }
+      if(clear&&targetDistance>3&&targetDistance<=10&&aligned&&now>=bot.attackReadyAt&&now>=(kingChargeReadyAt.get(bot.botId)??0)){
+        rushes.set(entity,{aim:Vector3.clone(targetPosition),start:now+550,target:targetId})
+        kingChargeReadyAt.set(bot.botId,now+6200)
+        bot.aiState='alert'
+        playKingAnimation(entity,bot.botId,'Roar',true)
+        continue
       }
     }
-    if (targetPosition && targetDistance <= range) {
-      bot.aiState = 'attack'; if(bot.family==='mutant'&&targetPosition)faceGroundEnemyToPlayer(transform,targetPosition); setEnemyEye(bot.botId, 'attack', bot.family === 'drone' && bot.hp < bot.maxHp * .3)
-      // v79: Kings are island guards, not stationary turrets. Keep closing on the player while firing.
-      // Navigation still goes through moveEnemy, so bridge/land constraints and solid-GLB avoidance remain active.
-      if (bot.family === 'mutant' && players.has(targetId) && targetDistance > 1.35) {
-        // Zombie pressure: mutants never become stationary targets after spotting the player.
-        // Ranged mutants/Kings keep advancing while firing; melee mutants close to striking distance.
-        const n=Number(bot.botId.replace(/\D/g,''))||entity, formationAngle=motion.angle(entity,now), formationRadius=bot.variant==='king-mutant'?1.8:.9
-        moveEnemy(entity, transform, targetPosition, bot.speed * (bot.variant==='king-mutant'?1.45:1), dt, false, Math.cos(formationAngle)*formationRadius, Math.sin(formationAngle)*formationRadius, false)
+    if(clear&&(!melee||Math.abs(targetPosition.y-transform.position.y)<2.4)){
+      bot.aiState='attack'
+      setEnemyEye(bot.botId,'attack',bot.hp<bot.maxHp*.3)
+      if(melee){
         faceGroundEnemyToPlayer(transform,targetPosition)
-      }
-      if(bot.airborne){
-        const angle=motion.angle(entity,now)
-        const x=transform.position.x+Math.cos(angle)*dt*2.4,z=transform.position.z+Math.sin(angle)*dt*2.4
-        if(!isInsideOutpost({x,y:transform.position.y,z})&&!crossesWall(transform.position,{x,z})){
-          transform.position.x=x;transform.position.z=z
+        if(now>=bot.attackReadyAt){
+          swings.set(entity,{target:targetId,aim:Vector3.clone(targetPosition),at:now+timing.windup})
+          bot.attackReadyAt=now+timing.windup+timing.recovery
+          playMutantEmote(entity,bot.botId,MUTANT_AVATARS[bot.variant as keyof typeof MUTANT_AVATARS].attackEmote)
+        }else if(targetDistance>1.4){
+          moveEnemy(entity,transform,targetPosition,bot.speed*.48,dt,false)
         }
+        continue
       }
-      if (now >= bot.attackReadyAt) {
-        if(bot.variant==='king-mutant'){
+      if(king){
+        if(targetDistance>2.5)moveEnemy(entity,transform,targetPosition,bot.speed*.75,dt,false)
+      }else{
+        const goal=droneGoal(entity,bot.variant,transform.position,targetPosition,range,now)
+        moveEnemy(entity,transform,goal,bot.speed*.52,dt,true)
+      }
+      faceGroundEnemyToPlayer(transform,targetPosition)
+      if(now>=bot.attackReadyAt&&!crossesWall(transform.position,targetPosition)){
+        if(king){
           const flip=!kingAttackFlip.get(bot.botId)
           kingAttackFlip.set(bot.botId,flip)
           playKingAnimation(entity,bot.botId,flip?'Attack 1':'Attack 2',true)
+          followThrough.set(entity,now+620)
         }
-        bot.attackReadyAt = now + Math.round((bot.variant === 'berserker-mutant' ? 1700 : bot.family === 'drone' ? 1650 : bot.variant === 'king-mutant' ? 1535 : 1150)/3)
-        if (bot.family === 'mutant' && bot.variant !== 'king-mutant' && bot.variant in MUTANT_AVATARS) playMutantEmote(entity, bot.botId, MUTANT_AVATARS[bot.variant as keyof typeof MUTANT_AVATARS].attackEmote)
-        if (ranged) {
-          if(bot.family==='mutant')faceGroundEnemyToPlayer(transform,targetPosition)
-          else transform.rotation=Quaternion.lookRotation(Vector3.normalize(Vector3.subtract(targetPosition,transform.position)))
-          // Only the King Mutant has mutant bullets. Its projectile damage matches an Attack Drone projectile.
-          const projectileDamage=bot.variant==='king-mutant'?ENEMIES['attack-drone'].damage:bot.damage
-          createEnemyProjectile(Vector3.create(transform.position.x, transform.position.y + (bot.family === 'drone' ? -.2 : 1.5), transform.position.z), targetId, projectileDamage, bot.variant==='king-mutant')
+        if(!king){
+          if(now<(nextDroneVolley.get(targetId)??0))continue
+          nextDroneVolley.set(targetId,now+300)
         }
-        else if (players.has(targetId)&&!crossesWall(transform.position,targetPosition)) applyDamageToPlayer(targetId, Math.max(1,Math.round(bot.damage*.45)), bot.botId)
-        // No friendly-fire or faction-versus-faction damage.
+        bot.attackReadyAt=now+(king?1350:droneInterval(bot.variant,entity))
+        const origin=Vector3.create(transform.position.x,transform.position.y+(king?1.5:-.2),transform.position.z)
+        createEnemyProjectile(origin,targetId,king?ENEMIES['attack-drone'].damage:bot.damage,king,bot.botId)
       }
-    } else if (targetPosition) {
-      bot.aiState = 'chase'; if(bot.variant==='king-mutant')playKingAnimation(entity,bot.botId,'Walk'); setEnemyEye(bot.botId, 'chase')
-      let offsetX = 0, offsetZ = 0
-      
-      if (bot.family === 'drone') { const n=Number(bot.botId.replace(/\D/g,''))||entity, angle=(n*2.399963229728653)+(now/5000), radius=3+(n%4)*.7; offsetX=targetDistance>12?0:Math.cos(angle)*radius; offsetZ=targetDistance>12?0:Math.sin(angle)*radius; targetPosition=Vector3.create(targetPosition.x,7+(n%5)*.8+Math.sin(now/1100+n)*1.2,targetPosition.z) }
-      if(bot.family==='mutant'&&bot.variant==='king-mutant'){const n=Number(bot.botId.replace(/\D/g,''))||entity,angle=(n%8)*(Math.PI/4),radius=1.8;offsetX+=Math.cos(angle)*radius;offsetZ+=Math.sin(angle)*radius}
-      if(bot.family==='mutant'&&bot.variant!=='king-mutant'){
-        const angle=motion.angle(entity,now),r=Math.min(3,targetDistance*.22)
-        offsetX=Math.cos(angle)*r;offsetZ=Math.sin(angle)*r
-      }
-      moveEnemy(entity, transform, targetPosition, bot.speed * (bot.family==='mutant' ? (bot.variant==='berserker-mutant'?1.35:bot.variant==='king-mutant'?1.45:1.22) : 1), dt, bot.airborne, offsetX, offsetZ, false)
-      if(bot.family==='mutant'&&players.has(targetId))faceGroundEnemyToPlayer(transform,targetPosition)
+    }else{
+      bot.aiState='chase'
+      setEnemyEye(bot.botId,'chase')
+      if(king)playKingAnimation(entity,bot.botId,'Walk')
+      const offset=melee&&!isOnMutantBridge(transform.position)
+        ?pursuitOffset(entity,bot.variant,transform.position,targetPosition,motion.angle(entity,now),formation):{x:0,z:0}
+      const goal=bot.airborne?Vector3.create(targetPosition.x,7+entity%4,targetPosition.z):targetPosition
+      const sprint=bot.variant==='berserker-mutant'&&targetDistance<9?1.45:1
+      moveEnemy(entity,transform,goal,bot.speed*sprint,dt,bot.airborne,offset.x,offset.z)
+      faceGroundEnemyToPlayer(transform,targetPosition)
     }
   }
   for (const [address, noise] of playerNoise) if (noise.until <= now) playerNoise.delete(address)
@@ -1378,10 +1726,52 @@ function applyStormDamage() {
   }
 }
 
+const sceneSessions=new Map<string,string>()
+function handleSceneSession(address:string,session:string){
+  const previous=sceneSessions.get(address)
+  sceneSessions.set(address,session)
+  const state=MatchState.getMutable(matchEntity)
+  if(!previous||previous===session||state.phase!=='active'||state.mode==='pvp'||joinedPlayerCount()!==1)return
+  // Reloading the client is different from a heartbeat retry in the same scene.
+  state.round++
+  beginRound(state.mode==='coop-bots'?'coop-bots':'solo-bots',clientProgress.get(address)?.deploymentWave??1)
+}
+function deployBrief(address:string,index:number){
+  const campaign=clientProgress.get(address),state=MatchState.getMutable(matchEntity)
+  if(!campaign||!missionForIndex(index)||state.mode==='pvp'||state.phase!=='active'||missionAdvanceAt)return false
+  if(joinedPlayerCount()>1)return false
+  if(campaign.missionAcceptedIndex!==index){
+    campaign.missionMemoryFound=campaign.missionDataRamFound=0
+  }
+  campaign.missionAcceptedIndex=index
+  campaign.deploymentWave=index%GAME.totalMissions+1
+  activeGeneratedMissionByPlayer.set(address,index)
+  state.round++
+  beginRound(state.mode==='coop-bots'?'coop-bots':'solo-bots',campaign.deploymentWave)
+  sendProgress(address,campaign)
+  return true
+}
+function restartDeployment(address:string, choice:string){
+  const entity=players.get(address)
+  const player=entity===undefined?undefined:PlayerState.getMutableOrNull(entity)
+  if(!player?.joined||player.alive||!['continue','rejoin','outpost'].includes(choice))
+    return sendResult(address,'respawn',false,'Respawn is unavailable')
+  const state=MatchState.getMutable(matchEntity)
+  const fresh=choice==='rejoin'&&state.mode!=='pvp'
+  if(fresh&&alivePlayerCount()>0)
+    return sendResult(address,'respawn',false,'Teammates are still fighting. Choose Continue Mission to rejoin them.')
+  resetPlayerForRespawn(player,choice!=='outpost')
+  if(choice!=='outpost'&&state.mode!=='pvp'&&(fresh||state.phase!=='active')){
+    state.round++
+    beginRound(state.mode==='coop-bots'?'coop-bots':'solo-bots',Math.max(1,state.threatLevel))
+  }
+  sendResult(address,'respawn',true,choice)
+}
+
 function serverSystem(dt: number) {
   removeFallen(Date.now())
   const now = Date.now()
-  updateBombs(dt)
+  // Keep the heartbeat running even when every player is awaiting respawn.
   heartbeatTick += dt
   if (heartbeatTick >= 2) {
     heartbeatTick = 0
@@ -1391,7 +1781,22 @@ function serverSystem(dt: number) {
   }
 
   const state = MatchState.getMutable(matchEntity)
-  if (state.phase === 'countdown' && now >= state.startsAt) beginRound(isGameMode(state.mode) ? state.mode : 'solo-bots')
+  if(state.mode!=='pvp'&&state.phase!=='lobby'){
+    if(!joinedPlayerCount()){
+      removeDynamicEntities()
+      missionAdvanceAt=0
+      state.phase='lobby'
+      state.round++
+      state.startsAt=state.endsAt=state.alivePlayers=0
+      state.announcement='Ready for deployment'
+      return
+    }
+    // Keep survivors, drops and enemies intact until someone chooses a respawn.
+    if(state.phase==='active'&&!alivePlayerCount())return
+  }
+  advanceRounds(dt)
+  updateBombs(dt)
+  if (state.phase === 'countdown' && now >= state.startsAt) beginRound(isGameMode(state.mode) ? state.mode : 'solo-bots',Math.max(1,state.threatLevel))
   if (state.phase === 'active') {
     const elapsed = Math.max(0, (now - state.startsAt) / 1000)
     const progress = Math.min(1, elapsed / GAME.matchSeconds)
@@ -1409,10 +1814,16 @@ function serverSystem(dt: number) {
           if(state.mode==='solo-bots') player.soloMissions+=1
           if(state.mode==='coop-bots') player.coopMissions+=1
           player.cleanSweeps+=1
-          const missionDef=missionForIndex(activeGeneratedMissionByPlayer.get(address) ?? -1)
+          const accepted=activeGeneratedMissionByPlayer.get(address)??-1
+          const index=accepted>=0?accepted:mission-1
+          const missionDef=missionForIndex(index)
           const campaign=clientProgress.get(address)
-          if(campaign&&missionDef&&!campaign.completedGeneratedMissions.includes(missionDef.id)){
-            campaign.completedGeneratedMissions.push(missionDef.id)
+          if(campaign&&missionDef){
+            if(!campaign.completedGeneratedMissions.includes(missionDef.id))campaign.completedGeneratedMissions.push(missionDef.id)
+            campaign.deploymentWave=mission%GAME.totalMissions+1
+            campaign.missionAcceptedIndex=(index+1)%GENERATED_MISSIONS.length
+            campaign.missionMemoryFound=campaign.missionDataRamFound=0
+            activeGeneratedMissionByPlayer.set(address,campaign.missionAcceptedIndex)
             sendProgress(address,campaign)
           }
           if(missionDef){player.missionTypesMask |= completedMissionMask(missionDef); player.badgePlacesMask |= completedPlaceMask(missionDef)}
@@ -1432,12 +1843,19 @@ function serverSystem(dt: number) {
         state.threatLevel = mission + 1
         for(const [,entity] of players){const pl=PlayerState.getMutableOrNull(entity);if(pl?.joined)pl.missionStartedAt=now}
         for(const [address,campaign] of clientProgress)activeGeneratedMissionByPlayer.set(address,campaign.missionAcceptedIndex)
+        for(const address of players.keys())syncParts(address)
+        // Replenish spent fuel and packs for late squad arrivals on the next wave.
+        for(let index=0;index<WORLD_LOOT_SPAWNS.length;index++){
+          if(index%40!==6&&index%20!==8)continue
+          const spawn=WORLD_LOOT_SPAWNS[index]
+          if(BRIDGE_LOOT_SPAWNS.slice(0,4).includes(spawn))continue
+          if(!loot.has('loot-'+state.round+'-'+index))spawnLoot(index)
+        }
         spawnMissionEnemies(state.threatLevel)
       }
     }
-    const coopFinished = state.mode === 'coop-bots' && alivePlayerCount() === 0
     const competitiveFinished = state.mode === 'pvp' && elapsed > 20 && state.alivePlayers <= 1
-    if ((state.mode === 'pvp' && now >= state.endsAt) || coopFinished || competitiveFinished) finishRound()
+    if ((state.mode === 'pvp' && now >= state.endsAt) || competitiveFinished) finishRound()
   } else if (state.phase === 'results' && now >= state.endsAt) {
     removeDynamicEntities()
     state.phase = 'lobby'
@@ -1449,6 +1867,9 @@ function serverSystem(dt: number) {
     state.winner = ''
     state.threatLevel = 0
     state.announcement = 'Choose a mode for the next deployment'
+    if(state.mode!=='pvp'&&joinedPlayerCount()){
+      startCountdown(state.mode==='coop-bots'?'coop-bots':'solo-bots',isDifficulty(state.difficulty)?state.difficulty:'normal')
+    }
   }
 
   if(state.phase==='active'){
@@ -1570,6 +1991,11 @@ export function setupServer() {
         sendProgress(address,clientProgress.get(address)!)
         sendOperations(address)
         syncGear(address)
+        const returning=PlayerState.getMutable(previous)
+        if(!returning.alive&&MatchState.get(matchEntity).mode!=='pvp')resetPlayerForRespawn(returning,true)
+        syncParts(address)
+      handleSceneSession(address,data.sceneSession)
+        startCountdown(mode,difficulty,clientProgress.get(address)?.deploymentWave)
         return sendResult(address,'join',true,'Already connected')
       }
       loading.add(address)
@@ -1577,18 +2003,31 @@ export function setupServer() {
       try{
        if(previous)await savePlayer(address)
        await loadPlayer(address,data.displayName.slice(0,32))
-      }catch{
-       if(!cancelled.has(address))sendResult(address,'join',false,'Save unavailable. Progress protected. Please reconnect.')
+      }catch(error){
+       if(cancelled.has(address))return
+       if(error instanceof Error && error.message==='Missing server identity')return // Client retries as the avatar syncs.
+       const reason=error instanceof Error?error.message:''
+       const detail=reason==='Missing room credential'?'Server save key missing. Contact the scene owner.':
+         reason==='Realm unavailable'?'Waiting for world information. Press Enter Exodus to retry.':
+         previewRoom?'Preview could not start. Press Enter Exodus to retry.':
+         'Cloud save unavailable. Progress protected. Press Enter Exodus to retry.'
+       sendResult(address,'join',false,detail)
        return
       }finally{loading.delete(address)}
       sendOperations(address)
       syncGear(address)
+      const restored=clientProgress.get(address)!
+      const running=MatchState.get(matchEntity)
+      // A late joiner follows the live team's wave without rebuilding it.
+      if(running.mode!=='pvp'&&(running.phase==='active'||running.phase==='countdown'))
+        restored.deploymentWave=missionAdvanceAt?running.threatLevel%GAME.totalMissions+1:Math.max(1,running.threatLevel)
+      activeGeneratedMissionByPlayer.set(address,restored.missionAcceptedIndex)
+      handleSceneSession(address,data.sceneSession)
       void savePlayer(address)
-      activeGeneratedMissionByPlayer.set(address,clientProgress.get(address)?.missionAcceptedIndex??-1)
       sendProgress(address, clientProgress.get(address) ?? sanitizeProgress({}))
-      sendResult(address,'join',true,guests.has(address)?'Guest session. Progress is temporary.':'Cloud progress restored.')
+      sendResult(address,'join',true,previewRoom?'Local preview. Progress is temporary.':guests.has(address)?'Guest session. Progress is temporary.':'Cloud progress restored.')
       announce('joined', `${data.displayName || 'A runner'} entered the lobby`)
-      startCountdown(mode, difficulty)
+      startCountdown(mode,difficulty,clientProgress.get(address)?.deploymentWave)
     })
   })
 
@@ -1601,12 +2040,7 @@ export function setupServer() {
       const current=clientProgress.get(address),entity=players.get(address)
       if(!current||!entity||!PlayerState.getOrNull(entity)?.joined||parsed.owner!==address)return
       const requested=sanitizeProgress(parsed)
-      // Clients select a brief. Only server wave completion can add completed IDs.
-      if(requested.missionAcceptedIndex>=0&&requested.missionAcceptedIndex!==current.missionAcceptedIndex){
-        current.missionAcceptedIndex=requested.missionAcceptedIndex
-        current.missionMemoryFound=0;current.missionDataRamFound=0
-        if(!missionAdvanceAt)activeGeneratedMissionByPlayer.set(address,current.missionAcceptedIndex)
-      }
+      // Only requestMission can change the deployment. Ignore stale client snapshots.
       const brief=missionForIndex(current.missionAcceptedIndex>=0?current.missionAcceptedIndex:Math.max(0,MatchState.get(matchEntity).threatLevel-1))
       const [mx,mz,rx,rz]=archiveSites[brief?.place??'outpost']
       const pos=getPlayerPosition(address)
@@ -1637,7 +2071,7 @@ export function setupServer() {
 
   room.onMessage('fireWeapon', (data, context) => {
     if (!context) return
-    handleFire(normalizeAddress(context.from), data.directionX, data.directionY, data.directionZ)
+    handleFire(normalizeAddress(context.from), data.directionX, data.directionY, data.directionZ,data.sequence)
   })
 
   room.onMessage('throwBomb', (data, context) => {
@@ -1645,9 +2079,10 @@ export function setupServer() {
     handleThrowBomb(normalizeAddress(context.from), data.directionX, data.directionY, data.directionZ)
   })
 
+  room.onMessage('boost',(data,context)=>{if(context)jetBoost(normalizeAddress(context.from),data.request)})
   room.onMessage('buildStructure', (data, context) => {
     if (!context) return
-    handleBuild(normalizeAddress(context.from), data.kind, data.x, data.y, data.z, data.yaw)
+    handleBuild(normalizeAddress(context.from), data.kind, data.x, data.y, data.z, data.yaw,data.style)
   })
 
   room.onMessage('selectWeapon', (data, context) => {
@@ -1715,7 +2150,7 @@ export function setupServer() {
       boardAt.set(address,Date.now())
       executeTask(async()=>{
         let board:any=null
-        try{await savePlayer(address);board=await leaderboard(address)}catch{}
+        if(!previewRoom)try{await savePlayer(address);board=await leaderboard(address)}catch{}
         void room.send('globalBoard',{payload:JSON.stringify({owner:address,board})},{to:[address]})
       })
       return
@@ -1823,13 +2258,15 @@ export function setupServer() {
     const address = normalizeAddress(context.from)
     const entity = players.get(address)
     const player = entity ? PlayerState.getMutableOrNull(entity) : undefined
-    if (!player?.joined || !player.alive || !isMissionId(data.missionId) || !isNear(address, 104, 101.75, 8)) return sendResult(address, 'mission', false, 'Use the Outpost mission board')
-    const nextMission = MISSION_ORDER[player.missionsCompleted % MISSION_ORDER.length]
+    const pos=getPlayerPosition(address)
+    if(!player?.joined||!player.alive||!isMissionId(data.missionId)||!pos||!isInsideOutpost(pos))return sendResult(address,'mission',false,'Use the Outpost mission board')
+    if(!deployBrief(address,data.index))return sendResult(address,'mission',false,joinedPlayerCount()>1?'Shared mission active. Finish the current wave with your team.':'Wait for the current deployment to finish.')
+    const nextMission=data.missionId
     player.missionId = nextMission
     player.missionComplete = false
     player.missionDamageTaken=0; player.missionStartedAt=Date.now()
     executeTask(()=>savePlayer(address))
-    sendResult(address, 'mission', true, `${MISSIONS[nextMission].name} accepted`)
+    sendResult(address, 'mission', true, `${GENERATED_MISSIONS[data.index].name} accepted`)
   })
 
   room.onMessage('completeMission', (data, context) => {
@@ -1854,7 +2291,7 @@ export function setupServer() {
     const address = normalizeAddress(context.from)
     const entity = players.get(address)
     const player = entity ? PlayerState.getMutableOrNull(entity) : undefined
-    if (!player?.joined || !player.alive || !isNear(address, 105.5, 118.25, 7)) return sendResult(address, 'shop', false, 'Use the Outpost trader terminal')
+    if (!player?.joined || !player.alive || !isNear(address, 105, 112, 7)) return sendResult(address, 'shop', false, 'Use the Outpost trader terminal')
     const price = data.item === 'medkit' ? 6 : data.item === 'water' ? 3 : -1
     if (price < 0 || player.materials < price) return sendResult(address, 'shop', false, price < 0 ? 'Unknown supply' : 'Not enough materials')
     player.materials -= price
@@ -1869,15 +2306,7 @@ export function setupServer() {
   room.onMessage('respawnPlayer', (data, context) => {
     if (!context) return
     const address = normalizeAddress(context.from)
-    const entity = players.get(address)
-    const player = entity ? PlayerState.getMutableOrNull(entity) : undefined
-    if (!player || player.alive || (data.choice !== 'continue' && data.choice !== 'rejoin' && data.choice !== 'outpost')) return sendResult(address, 'respawn', false, 'Respawn is unavailable')
-    const fresh = data.choice === 'rejoin'
-    const continuing = data.choice === 'continue'
-    resetPlayerForRespawn(player, fresh || continuing)
-    // Continue preserves the current bots/kills/mission state. Fresh explicitly rebuilds the mission.
-    if (fresh && MatchState.get(matchEntity).mode === 'solo-bots') beginRound('solo-bots')
-    sendResult(address, 'respawn', true, continuing ? 'continue' : fresh ? 'rejoin' : 'outpost')
+    restartDeployment(address,data.choice)
   })
 
   onLeaveScene((userId) => {

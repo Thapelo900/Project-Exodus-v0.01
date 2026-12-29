@@ -65,7 +65,7 @@ export function setupSoldierGuide(){
  if(installed)return
  installed=true
  avatar=engine.addEntity()
- Transform.create(avatar,{position:Vector3.create(97.75,1.2,106.0),rotation:Quaternion.fromEulerDegrees(0,180,0)})
+ Transform.create(avatar,{position:Vector3.create(96,1.2,108.5),rotation:Quaternion.Identity()})
  AvatarShape.create(avatar,{id:'exodus-soldier-guide',name:'EXODUS SOLDIER GUIDE',bodyShape:'urn:decentraland:off-chain:base-avatars:BaseMale',showOnlyWearables:false,
   wearables:WEARABLES,
   emotes:[IDLE,GREET,TALK]
@@ -74,20 +74,20 @@ export function setupSoldierGuide(){
  // AvatarShape is not a pointer-collidable mesh. A separate, invisible
  // pointer collider is essential for DCL NPC clicks and E interaction.
  hitbox=engine.addEntity()
- Transform.create(hitbox,{position:Vector3.create(97.75,2.2,106.0),scale:Vector3.create(1.15,2.25,0.9)})
+ Transform.create(hitbox,{position:Vector3.create(96,2.2,108.5),scale:Vector3.create(1.15,2.25,0.9)})
  MeshRenderer.setBox(hitbox)
  MeshCollider.setBox(hitbox,ColliderLayer.CL_POINTER)
  Material.setPbrMaterial(hitbox,{albedoColor:Color4.fromHexString('#00000000')})
  // v83: compact racing-style all-caps marker; per-client persistence.
  const marker=engine.addEntity()
- Transform.create(marker,{position:Vector3.create(97.75,4.08,106.0)})
+ Transform.create(marker,{position:Vector3.create(96,4.08,108.5)})
  TextShape.create(marker,{
   text:'CLICK FOR INFO',fontSize:2.15,
   textColor:Color4.fromHexString('#38eaffff'),
   outlineColor:Color4.fromHexString('#05222fff'),outlineWidth:0.18
  })
  const halo=engine.addEntity()
- Transform.create(halo,{position:Vector3.create(97.75,3.79,106.0),scale:Vector3.create(.27,.27,.27)})
+ Transform.create(halo,{position:Vector3.create(96,3.79,108.5),scale:Vector3.create(.27,.27,.27)})
  MeshRenderer.setSphere(halo)
  let markerTime=0
  engine.addSystem((dt)=>{

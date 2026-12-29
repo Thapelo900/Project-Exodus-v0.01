@@ -1,6 +1,7 @@
 import { engine, Schemas } from '@dcl/sdk/ecs'
 
 export const MatchState = engine.defineComponent('exodus::match-state', {
+  destroyedCity: Schemas.String,
   phase: Schemas.String,
   mode: Schemas.String,
   round: Schemas.Int,
@@ -22,7 +23,18 @@ export const PlayerState = engine.defineComponent('exodus::player-state', {
   shield: Schemas.Int,
   kills: Schemas.Int,
   deaths: Schemas.Int,
+  deathCause: Schemas.String,
+  deathSource: Schemas.String,
+  deathFocus: Schemas.Vector3,
   materials: Schemas.Int,
+  buildStock: Schemas.Int,
+  missionParts: Schemas.Int,
+  claimedParts: Schemas.String,
+  boostId: Schemas.Int,
+  jetpack: Schemas.Boolean,
+  gas: Schemas.Int,
+  researchLevel: Schemas.Int,
+  workshopGun: Schemas.String,
   equippedWeapon: Schemas.String,
   ammoRifle: Schemas.Int,
   ammoShotgun: Schemas.Int,

@@ -29,9 +29,13 @@ for name in ('Rifle','Pistol','Shotgun'):
  assert np.allclose(a['WEIGHTS_0'].sum(axis=1),1)
  assert a['JOINTS_0'].max()<len(g['skins'][0]['joints'])
  assert [an['name'] for an in g['animations']]==expected
+ pinned={}
  for an in g['animations']:
   for ch in an['channels']:
    s=an['samplers'][ch['sampler']];t=read(s['input']).ravel();k=read(s['output'])
+   if an['name'] in expected[:3]:
+    key=(ch['target']['node'],ch['target']['path'])
+    assert np.allclose(k,pinned.setdefault(key,k[0]))
    assert len(k)==len(t) and t[0]==0 and (np.diff(t)>0).all()
    assert ch['target']['node'] in g['skins'][0]['joints']
    if ch['target']['path']=='rotation':assert np.allclose(np.linalg.norm(k,axis=1),1)

@@ -13,6 +13,10 @@ function guardOpen(action:()=>void){const now=Date.now();if(now-lastOpenAt<350)r
 
 function installInteractions() {
  const definitions = [
+  { key:'badge', entity:terminalInteractionTargets.badge, label:'View Badge Collection', open:()=>{
+    interactViewModel();clientState.badgesOpen=true;clientState.inventoryOpen=false
+    clientState.shopOpen=false;clientState.missionTerminalOpen=false;notify('Badge Collection Terminal online',2)
+  }},
   { key:'shop', entity:terminalInteractionTargets.shop, label:'Open Trader Shop', open:()=>{
     interactViewModel(); clientState.shopOpen=true; clientState.missionTerminalOpen=false;
     clientState.badgesOpen=false; clientState.inventoryOpen=false; notify('Outpost trader online',2)
@@ -30,9 +34,9 @@ function installInteractions() {
  for (const item of definitions) {
    if (item.entity===undefined || registered.get(item.key)===item.entity) continue
    // Match the working Badge Terminal: IA_PRIMARY triggers the standard E interaction.
-   pointerEventsSystem.onPointerDown({entity:item.entity,opts:{button:InputAction.IA_PRIMARY,hoverText:item.label,maxDistance:9}},()=>guardOpen(item.open))
+   pointerEventsSystem.onPointerDown({entity:item.entity,opts:{button:InputAction.IA_PRIMARY,hoverText:item.label,maxDistance:6}},()=>guardOpen(item.open))
    // Mouse pointer/touch interaction is also supported in unlocked pointer mode.
-   pointerEventsSystem.onPointerDown({entity:item.entity,opts:{button:InputAction.IA_POINTER,hoverText:item.label,maxDistance:9}},()=>guardOpen(item.open))
+   pointerEventsSystem.onPointerDown({entity:item.entity,opts:{button:InputAction.IA_POINTER,hoverText:item.label,maxDistance:6}},()=>guardOpen(item.open))
    registered.set(item.key,item.entity)
  }
  // Keep watching for targets recreated by scene reloads; register each entity only once.

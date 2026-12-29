@@ -1,5 +1,8 @@
+import { hitZone, detachable, bulletSpeed, wallDistance } from '../shared/ballistics'
+import { impact, tracer } from './ballistics'
+import { nearStep } from '../shared/groundNavigation'
 import { clearEnemyDrop, coversPickup } from '../shared/pickupPlacement'
-import { EnemyMotion } from '../shared/enemyMotion'
+import { EnemyMotion, droneInterval, slamHits, mutantFootY } from '../shared/enemyMotion'
 import { pacedDamage, resetPressure, RELOAD_MS } from '../shared/pacing'
 import { deckMotion, alignedForCharge, BRIDGE_LOOT_SPAWNS } from '../shared/config'
 import { crossesWall, beginCrowd, reserveGround, groundStep } from '../shared/groundNavigation'
@@ -18,7 +21,7 @@ import {
   ENEMY_SPAWN_ZONES,
   COMBAT_LAND_ZONES,
   MUTANT_ISLAND_GROUND,
-  mutantSurfaceY,
+  mutantSurfaceY, mutantSpawnPoint,
   isOnMutantIslandGround,
   isOnMutantBridge,
   isInsideCombatLand,
@@ -56,7 +59,7 @@ import {
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { getPlayer } from '@dcl/sdk/src/players'
 import { playMutantAlertSound, playEnemyBigExplosionSound, playMutantAcidAttackSound, playEnemyMissileFireSound } from './audio'
-import { clientState } from './state'
+import { clientState, notify } from './state'
 import { GENERATED_MISSIONS } from '../shared/generatedMissions'
 import { BADGE_GEAR, completedMissionMask, completedPlaceMask, isInGameNight, missionForIndex, missionIsFast } from '../shared/badgeTracking'
 
@@ -170,9 +173,10 @@ function makeBot(index: number, forcedVariant?:EnemyVariant, missionNumber=1, sp
     if(ordinal<islandSlots){const islandIndex=Math.floor(ordinal/perIsland)%islandZones.length,local=ordinal%perIsland,land=islandZones[islandIndex],ring=Math.floor(local/6),angle=(local%6)*(Math.PI*2/6)+ring*.41+islandIndex*.27,radius=7+ring*4.2+(local%3)*1.1;position=Vector3.create(land.x+Math.cos(angle)*radius,6.5+((local+islandIndex)%6)*.8,land.z+Math.sin(angle)*radius)}
     else{const roam=ordinal-islandSlots,t=(roam+1)/(Math.max(1,missionNumber*2)+1),routes=[[124,292,226,222],[254,218,373,282],[252,226,267,370],[254,204,371,112],[284,384,346,384],[240,94,240,202]],r=routes[roam%routes.length],lane=Math.floor(roam/routes.length),side=((lane%2)*2-1)*(5+Math.floor(lane/2)*3),dx=r[2]-r[0],dz=r[3]-r[1],len=Math.max(1,Math.hypot(dx,dz));position=Vector3.create(r[0]+dx*t+(-dz/len)*side,7.5+(roam%5)*.9,r[1]+dz*t+(dx/len)*side)}
   }else{
-    const seedX=((seedBase*73+19)%1009)/1008,seedZ=((seedBase*151+47)%1013)/1012,landZone=COMBAT_LAND_ZONES[zone.zoneIndex]
-    position=Vector3.create(zone.x+(seedX*2-1)*Math.max(3,landZone.halfWidth-1.8),1.30,zone.z+(seedZ*2-1)*Math.max(3,landZone.halfDepth-1.8)); position=Vector3.create(position.x,mutantSurfaceY(position),position.z)
+    const seedX=((seedBase*73+19)%1009)/1008,seedZ=((seedBase*151+47)%1013)/1012
+    position=mutantSpawnPoint(zone.zoneIndex,seedX*2-1,seedZ*2-1)
   }
+  if(def.family==='mutant')position=Vector3.create(position.x,mutantFootY(position,variant==='king-mutant'),position.z)
   Transform.create(entity, { position, scale: variant==='king-mutant'?Vector3.create(10.0,10.0,10.0):Vector3.One() })
   MeshCollider.setBox(entity, ColliderLayer.CL_POINTER)
   BotState.create(entity, { botId, displayName:def.name,hp:def.hp,active:true,targetId:'',family:def.family,variant,aiState:'patrol',maxHp:def.hp,damage:Math.round(def.damage*DIFFICULTY[localDifficulty].damage),speed:def.speed*DIFFICULTY[localDifficulty].speed*1.35,detection:def.detection*DIFFICULTY[localDifficulty].detection,homeX:position.x,homeZ:position.z,lastKnownX:position.x,lastKnownZ:position.z,lastSeenAt:0,stateUntil:0,attackReadyAt:0,reinforcementLevel:0,airborne:def.family==='drone'})
@@ -221,6 +225,7 @@ export function startLocalSolo(difficulty: Difficulty = 'normal') {
   const now = Date.now()
   matchEntity = engine.addEntity()
   MatchState.create(matchEntity, {
+    destroyedCity:'',
     phase: 'active', mode: 'solo-bots', round: 1, startsAt: now, endsAt: now + GAME.matchSeconds * 1000,
     alivePlayers: DIFFICULTY[difficulty].enemyCount + 1, zoneRadius: GAME.initialZoneRadius, heartbeat: now,
     winner: '', announcement: 'Local solo survival active', difficulty, threatLevel: 1
@@ -229,7 +234,7 @@ export function startLocalSolo(difficulty: Difficulty = 'normal') {
   const profile = getPlayer()
   PlayerState.create(playerEntity, {
     playerId: profile?.userId.toLowerCase() ?? 'local-player', displayName: profile?.name ?? 'Exodus Runner',
-    hp: 100, shield: 50, kills: 0, deaths: 0, materials: GAME.startingMaterials,
+    hp: 100, shield: 50, kills: 0, deaths: 0, materials: GAME.startingMaterials, buildStock:0,missionParts:0,claimedParts:'',boostId:0,jetpack:false,gas:0,researchLevel:0, workshopGun:'',
     equippedWeapon: 'pulse-rifle', ammoRifle: 0, ammoShotgun: 0, ammoPistol: 0,
     magazineRifle: 0, magazineShotgun: 0, magazinePistol: 0,
     medkits: 1, shieldCells: 1, water: 2, bombs: 2, lifeCredits: 0, stamina: 100, hunger: 100, thirst: 100,
@@ -271,30 +276,41 @@ export function fireLocalWeapon(direction: Vector3) {
   player[weapon.magazineField] -= 1
   player.badgeGearUsedMask |= weapon.id==='pulse-rifle'?BADGE_GEAR.rifle:weapon.id==='rail-pistol'?BADGE_GEAR.pistol:BADGE_GEAR.shotgun
   const origin = Vector3.create(playerTransform.position.x, playerTransform.position.y + 1.35, playerTransform.position.z)
-  let closest: Entity | undefined
-  const effectiveRange=Math.max(weapon.range,140)
-  let closestDistance = effectiveRange + 1
-  for (const entity of botEntities) {
-    const bot = BotState.getOrNull(entity)
-    const transform = Transform.getOrNull(entity)
-    if (!bot?.active || !transform) continue
-    const aimCenter=Vector3.create(transform.position.x,transform.position.y+(bot.family==='mutant'?1.25:0),transform.position.z)
-    const test = pointToRayDistance(origin, direction, aimCenter)
-    if (test.along <= effectiveRange && test.miss <= (bot?.variant==='king-mutant'?5.0:bot?.family==='drone'?1.8:1.65) && test.along < closestDistance) {
-      closest = entity
-      closestDistance = test.along
-    }
+  const id=--localShotId
+  tracer({id,origin,direction,weapon:weapon.id},true)
+  localRounds.push({id,origin,direction,speed:bulletSpeed(weapon.id),remaining:90,damage:weapon.damage*(1+prestigeCombatChannels())})
+  return 'Shot fired'
+}
+let localShotId=0
+const localRounds:{id:number,origin:Vector3,direction:Vector3,speed:number,remaining:number,damage:number}[]=[]
+function advanceLocalRounds(dt:number,player:ReturnType<typeof PlayerState.getMutable>){
+ for(let i=localRounds.length-1;i>=0;i--){
+  const shot=localRounds[i],{id,origin,direction}=shot
+  const length=Math.min(shot.speed*dt,shot.remaining),wall=wallDistance(origin,direction,length)
+  let closest:Entity|undefined,part='',critical=false,distance=Math.min(length,wall)
+  for(const e of botEntities){
+    const b=BotState.getOrNull(e),t=Transform.getOrNull(e)
+    if(!b?.active||!t||isInsideOutpost(t.position))continue
+    const h=hitZone(origin,direction,distance,t,b.variant)
+    if(!h||h.distance>=wall)continue
+    closest=e;part=h.zone.part;critical=h.zone.critical;distance=h.distance
   }
-  if (!closest) return 'Shot fired'
-  const closestTransform=Transform.getOrNull(closest)
-  if(!closestTransform||crossesWall(origin,closestTransform.position)||!playerShotClear(closest,origin,Vector3.create(closestTransform.position.x,closestTransform.position.y+1,closestTransform.position.z))) return 'Shot blocked by cover'
-  const bot = BotState.getMutable(closest)
-  const head=Vector3.create(closestTransform.position.x,closestTransform.position.y+(bot.family==='mutant'?1.65:.35),closestTransform.position.z)
-  const headAim=pointToRayDistance(origin,direction,head)
-  if(headAim.along<=effectiveRange&&headAim.miss<=.42)player.headshots+=1
-  bot.hp = Math.max(0, bot.hp - weapon.damage * (1 + prestigeCombatChannels()))
+  const position=Vector3.add(origin,Vector3.scale(direction,distance))
+  shot.origin=position;shot.remaining-=distance
+  if(closest===undefined&&wall===Infinity&&shot.remaining>.001)continue
+  localRounds.splice(i,1)
+  if(closest===undefined){
+   impact({id,position,direction,part:wall<Infinity?'wall':'',variant:'',critical:false,sever:false,body:position,yaw:0})
+   continue
+  }
+  const bot=BotState.getMutable(closest),t=Transform.getMutable(closest)
+  if(part==='head')player.headshots++
+  bot.hp=Math.max(0,bot.hp-shot.damage*(critical?2:1))
+  const sever=bot.hp===0&&bot.family==='mutant'&&detachable(part)
+  impact({id,position,direction,part,variant:bot.variant,critical,sever,body:Vector3.clone(t.position),yaw:2*Math.atan2(t.rotation.y,t.rotation.w)*180/Math.PI})
+  if(sever)t.scale=Vector3.create(.001,.001,.001)
   bot.aiState = 'alert'
-  if(bot.variant==='king-mutant')playLocalKingAnimation(bot.botId,'Get Hit',true);else if(bot.family==='mutant')playLocalMutantEmote(closest,'getHit')
+  if(bot.variant==='king-mutant'){bot.stateUntil=Date.now()+700;playLocalKingAnimation(bot.botId,'Get Hit',true)}else if(bot.family==='mutant')playLocalMutantEmote(closest,'getHit')
   bot.lastSeenAt = Date.now()
   if (bot.hp === 0) {
     bot.active = false
@@ -308,7 +324,7 @@ export function fireLocalWeapon(direction: Vector3) {
     if(bot.family==='mutant')player.mutantKills+=1;else if(bot.family==='drone')player.droneKills+=1
     player.materials += bot.variant === 'berserker-mutant' || bot.variant === 'support-drone' ? 5 : 3
   }
-  return `Hit for ${weapon.damage}`
+ }
 }
 
 export function selectLocalWeapon(weapon: WeaponId) {
@@ -414,6 +430,7 @@ export function buyLocalSupply(item: string) {
 export function respawnLocalPlayer(choice: 'continue' | 'rejoin' | 'outpost') {
   if (!playerEntity || !matchEntity) return 'Respawn is unavailable'
   const player = PlayerState.getMutable(playerEntity)
+  localRounds.length=0
   resetPressure(player.playerId)
   localReloadUntil=0
   player.hp = 100
@@ -435,13 +452,14 @@ export function respawnLocalPlayer(choice: 'continue' | 'rejoin' | 'outpost') {
     match.startsAt = Date.now()
     match.endsAt = Date.now() + GAME.matchSeconds * 1000
     match.winner = ''
+    const retryWave=Math.max(1,match.threatLevel)
     match.announcement = 'New solo deployment active'
     match.threatLevel = 0
     for(const entity of [...botEntities])clearEnemy(entity)
     motion.clear()
     localMissionAdvanceAt=0
-    match.threatLevel=1
-    deployMissionHostiles(1)
+    match.threatLevel=retryWave
+    deployMissionHostiles(retryWave)
     for(const entity of lootEntities) engine.removeEntity(entity)
     lootEntities.length=0
     for(const entity of localBombs.keys()) engine.removeEntity(entity)
@@ -460,6 +478,7 @@ export function deployLocalBuild(kind: BuildKind, position: Vector3, yaw: number
   const player = PlayerState.getMutable(playerEntity)
   const playerTransform=Transform.getOrNull(engine.PlayerEntity)
   if(playerTransform&&isInsideOutpost(playerTransform.position))return 'Building is disabled inside the Outpost'
+  if(!player.buildStock)return 'Collect mission building supplies first'
   const sx=Math.round(position.x/2)*2, sz=Math.round(position.z/2)*2, stackKey=`${kind}:${sx}:${sz}:${Math.round(yaw/15)*15}`, level=localBuildStacks.get(stackKey)??0
   const baseY=kind==='wall'?1.335:kind==='ramp'?1.404:1.48, stepY=kind==='wall'?3.115:kind==='ramp'?3.208:.289
   if(level===0 && coversPickup({x:sx,z:sz}))return 'Move the build away from the pickup'
@@ -467,7 +486,7 @@ export function deployLocalBuild(kind: BuildKind, position: Vector3, yaw: number
   localBuildStacks.set(stackKey,level+1)
   Transform.create(entity, { position: Vector3.create(sx,baseY+level*stepY,sz), scale: Vector3.One(), rotation: Quaternion.fromEulerDegrees(0,yaw,0) })
   GltfContainer.create(entity,{src:kind==='wall'?'assets/Models/BuildWall.glb':kind==='ramp'?'assets/Models/BuildRamp.glb':'assets/Models/BuildFloor.glb',visibleMeshesCollisionMask:ColliderLayer.CL_POINTER|ColliderLayer.CL_PHYSICS,invisibleMeshesCollisionMask:ColliderLayer.CL_POINTER|ColliderLayer.CL_PHYSICS})
-  // Project Exodus v13: building materials are infinite; placement never consumes stock.
+  player.buildStock--
   return `${kind} deployed`
 }
 
@@ -492,7 +511,7 @@ export function takeLocalLoot(id:string){
     else if (loot.kind === 'bomb') player.bombs += loot.amount
     else player.ammoRifle += loot.amount
     player.lootCollected += 1
-    if(loot.kind.startsWith('ammo-')) player.weaponsCollected += 1
+    if(loot.kind.startsWith('ammo-')) { player.weaponsCollected += 1; notify(loot.kind.slice(5).toUpperCase()+' AMMO  +'+loot.amount,2) }
     if(player.lootCollected%25===0) player.legendaryLoot += 1
     LootState.getMutable(entity).active = false
     Transform.getMutable(entity).position.y = -20
@@ -584,11 +603,17 @@ function mutantGroundAllowed(p:{x:number,z:number}){return p.x>=1&&p.z>=1&&p.x<4
 // Do not use generic downward raycasts here: they can hit roofs/upper GLB geometry and lift enemies into the air.
 // The shared terrain profile matches the authored IslandTerrain/bridge root heights and only drops to water
 // after a normal Mutant has actually left valid island/bridge ground during an acquired chase.
-function groundedMutantY(_owner:Entity,position:Vector3){return mutantSurfaceY(position)}
+function groundedMutantY(owner:Entity,position:Vector3){
+  return mutantFootY(position,BotState.getOrNull(owner)?.variant==='king-mutant')
+}
 
 function mutantSafeStep(entity:Entity,position:Vector3,direction:Vector3,step:number){
   const road=deckMotion(position,direction,step)
   if(road)return groundStep(entity,position,Vector3.create(road.x,position.y,road.z),true)
+  if(nearStep(position,direction)){
+    const candidate=Vector3.add(position,Vector3.scale(direction,step))
+    return groundStep(entity,position,candidate,false,true)
+  }
   const candidate=probeStep(entity,position,direction,step)
   return groundStep(entity,position,candidate)
 }
@@ -681,7 +706,22 @@ function updateBots(dt: number, player: ReturnType<typeof PlayerState.getMutable
     const kingPlayerOnHome=bot.variant!=='king-mutant'||sameKingIsland(bot,playerPosition)
     const detected=!playerSafe&&kingPlayerOnHome&&(acquired||distance<=bot.detection*(bot.family==='mutant'?1.35:1)||((bot.aiState==='alert'||bot.aiState==='chase'||bot.aiState==='attack')&&distance<=bot.detection*(bot.family==='mutant'?2.25:1.8)))
     if(bot.variant==='king-mutant'&&motion.leap(entity,transform,detected&&now>=(kingChargeUntil.get(bot.botId)??0)?playerPosition:undefined,now,
-       ()=>playLocalKingAnimation(bot.botId,'Jump',true),()=>playLocalKingAnimation(bot.botId,'Walk',true)))continue
+      ()=>playLocalKingAnimation(bot.botId,'Jump',true),
+      to=>{
+        bot.aiState='attack'
+        bot.attackReadyAt=now+1000
+        playLocalKingAnimation(bot.botId,'Attack 2',true)
+        botLastShotAt.set(bot.botId,now)
+        if(slamHits(to,playerPosition))damageLocalPlayer(player,bot.damage)
+        spawnLocalImpact(to,false,0)
+      },
+      to=>{bot.aiState='slam';bot.lastKnownX=to.x;bot.lastKnownZ=to.z}
+    ))continue
+    if(bot.variant==='king-mutant'){
+      transform.position.y=mutantFootY(transform.position,true)
+      // The long tail of Get Hit sinks almost a metre. Leave it after the flinch.
+      if(kingAnimationState.get(bot.botId)==='Get Hit'&&now>=bot.stateUntil)playLocalKingAnimation(bot.botId,'Idle')
+    }
     if(!detected){if(bot.variant==='king-mutant'&&!kingPlayerOnHome){botHasSeenPlayer.set(bot.botId,false);bot.targetId=''}bot.aiState='patrol';if(bot.family==='mutant'&&bot.variant!=='king-mutant'&&localMutantWalkStates.get(bot.botId)!==true){playLocalMutantEmote(entity,ZOMBIE_WALK_EMOTE);localMutantWalkStates.set(bot.botId,true)}if(bot.variant==='king-mutant')playLocalKingAnimation(bot.botId,'Walk');const phase=now/(bot.variant==='king-mutant'?1500:1450)+entity,patrolRadius=bot.variant==='king-mutant'?28:10,homeIsland=bot.variant==='king-mutant'?kingHomeIsland(bot):undefined,rawPatrol=bot.variant==='king-mutant'&&homeIsland?Vector3.create(homeIsland.x+Math.sin(phase+(Math.floor(now/6000)+entity)*1.37)*homeIsland.rx*(.28+((entity+Math.floor(now/6000))%4)*.055),transform.position.y,homeIsland.z+Math.cos(phase*.71+(Math.floor(now/6000)+entity)*.91)*homeIsland.rz*(.28+((entity+2+Math.floor(now/6000))%4)*.055)):Vector3.create(bot.homeX+Math.sin(phase)*patrolRadius,bot.airborne?7+Math.sin(phase)*2:transform.position.y,bot.homeZ+Math.cos(phase)*patrolRadius),patrolNav={x:rawPatrol.x,z:rawPatrol.z},target=Vector3.create(patrolNav.x,rawPatrol.y,patrolNav.z);const direction=Vector3.normalize(Vector3.subtract(target,transform.position));const patrolStep=bot.speed*Math.min(dt,0.05)*(bot.family==='mutant'?.58:.3);let next=bot.family==='mutant'?mutantSafeStep(entity,transform.position,direction,patrolStep):Vector3.add(transform.position,Vector3.scale(direction,patrolStep));if(!isInsideOutpost(next)&&(bot.airborne||bot.family==='mutant')){const groundAllowed=bot.variant==='king-mutant'?kingGroundAllowed(bot,next):true;if(groundAllowed){transform.position=next;if(!bot.airborne){transform.position.y=groundedMutantY(entity,transform.position)}}}continue}
     if(bot.family==='mutant'&&bot.variant!=='king-mutant'&&localMutantWalkStates.get(bot.botId)===true){playLocalMutantEmote(entity,'run');localMutantWalkStates.set(bot.botId,false)}
     bot.targetId='local-player';bot.lastKnownX=playerPosition.x;bot.lastKnownZ=playerPosition.z;bot.lastSeenAt=now
@@ -754,7 +794,7 @@ function updateBots(dt: number, player: ReturnType<typeof PlayerState.getMutable
       }
       const hasLos=distance<=3||enemyHasLineOfSight(entity,transform.position,playerPosition)
       if(!hasLos&&distance>3.0){bot.aiState='chase';continue}
-      if (now - (botLastShotAt.get(bot.botId) ?? 0) > ((bot.family==='drone'?1650:bot.variant==='king-mutant'?1535:1350)/3)) {
+      if (now - (botLastShotAt.get(bot.botId) ?? 0) > (bot.family==='drone'?droneInterval(bot.variant,entity):(bot.variant==='king-mutant'?1535:1350)/3)) {
         bot.aiState='attack'
         if(bot.variant==='king-mutant'){const flip=!(kingAttackFlip.get(bot.botId)??false);kingAttackFlip.set(bot.botId,flip);playLocalKingAnimation(bot.botId,flip?'Attack 1':'Attack 2',true)}
         botLastShotAt.set(bot.botId, now)
@@ -798,15 +838,18 @@ function localSoloSystem(dt: number) {
   }
   if(activeBots===0){
     const mission=Math.max(1,match.threatLevel)
-    if(!localMissionAdvanceAt){match.announcement=`MISSION ${mission} COMPLETE`;const gm=GENERATED_MISSIONS[clientState.missionAcceptedIndex];if(gm){player.materials+=gm.materials;player.bombs+=gm.bombs;player.shieldCells+=gm.shieldCells;player.lifeCredits+=gm.lifeCredits;clientState.completedGeneratedMissions.add(gm.id)}player.missionsCompleted+=1;player.soloMissions+=1;player.cleanSweeps+=1;if(gm){player.missionTypesMask|=completedMissionMask(gm);player.badgePlacesMask|=completedPlaceMask(gm)};if(mission===1)player.outpostDefenses+=1;if(mission===7)player.suppliesDelivered+=10;if(player.missionDamageTaken===0)player.noHitMissions+=1;if(missionIsFast(player.missionStartedAt,now))player.speedRuns+=1;if(isInGameNight(match.startsAt,now))player.nightMissions+=1;player.missionDamageTaken=0;player.missionStartedAt=now;localMissionAdvanceAt=now+3500;return}
+    if(!localMissionAdvanceAt){match.announcement=`MISSION ${mission} COMPLETE`;const gm=GENERATED_MISSIONS[Math.max(0,clientState.missionAcceptedIndex)];if(gm){player.materials+=gm.materials;player.bombs+=gm.bombs;player.shieldCells+=gm.shieldCells;player.lifeCredits+=gm.lifeCredits;clientState.completedGeneratedMissions.add(gm.id)}player.missionsCompleted+=1;player.soloMissions+=1;player.cleanSweeps+=1;if(gm){player.missionTypesMask|=completedMissionMask(gm);player.badgePlacesMask|=completedPlaceMask(gm)};if(mission===1)player.outpostDefenses+=1;if(mission===7)player.suppliesDelivered+=10;if(player.missionDamageTaken===0)player.noHitMissions+=1;if(missionIsFast(player.missionStartedAt,now))player.speedRuns+=1;if(isInGameNight(match.startsAt,now))player.nightMissions+=1;player.missionDamageTaken=0;player.missionStartedAt=now;localMissionAdvanceAt=now+3500;return}
     if(now<localMissionAdvanceAt)return
     localMissionAdvanceAt=0
-    if(mission>=GAME.totalMissions){match.phase='results';match.winner=player.displayName;match.announcement='ALL 10 MISSIONS COMPLETE';return}
+    clientState.missionAcceptedIndex=(Math.max(0,clientState.missionAcceptedIndex)+1)%GENERATED_MISSIONS.length
+    clientState.missionTerminalSelected=clientState.missionAcceptedIndex
+    if(mission>=GAME.totalMissions){match.threatLevel=1;respawnLocalPlayer('rejoin');return}
     const next=mission+1,plan=deployMissionHostiles(next)
     player.missionStartedAt=now;match.threatLevel=next;match.announcement=`${plan.gm.name} — WAVE ${next} • MUTANTS ${plan.mutants} • DRONES ${plan.drones} • KINGS ${plan.kings}`
   }
   const playerTransform = Transform.getOrNull(engine.PlayerEntity)
   if (!playerTransform) return
+  advanceLocalRounds(dt,player)
   updateLocalBombs(dt, player)
   updateBots(dt, player, playerTransform.position)
   if (!player.missionComplete && player.missionId in MISSIONS) {
