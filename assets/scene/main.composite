@@ -14035,12 +14035,12 @@
             "disablePortableExperiences": false,
             "spawnPoints": [
               {
-                "name": "Outpost - Facing Exodus Soldier Guide",
+                "name": "Outpost - Teleport Pad",
                 "default": true,
                 "position": {
                   "x": {
                     "$case": "single",
-                    "value": 97.75
+                    "value": 96
                   },
                   "y": {
                     "$case": "single",
@@ -14048,13 +14048,13 @@
                   },
                   "z": {
                     "$case": "single",
-                    "value": 103.75
+                    "value": 112
                   }
                 },
                 "cameraTarget": {
-                  "x": 97.75,
+                  "x": 96,
                   "y": 2.7,
-                  "z": 106
+                  "z": 108.5
                 }
               }
             ],
