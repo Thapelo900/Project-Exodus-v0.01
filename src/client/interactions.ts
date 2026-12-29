@@ -1,3 +1,4 @@
+import { updateOutpostPlayer, useDesk } from './outpostPlayer'
 import { InputAction, engine, pointerEventsSystem } from '@dcl/sdk/ecs'
 import { terminalInteractionTargets } from './terrainFixes'
 import { clientState, notify } from './state'
@@ -34,12 +35,12 @@ function installInteractions() {
  for (const item of definitions) {
    if (item.entity===undefined || registered.get(item.key)===item.entity) continue
    // Match the working Badge Terminal: IA_PRIMARY triggers the standard E interaction.
-   pointerEventsSystem.onPointerDown({entity:item.entity,opts:{button:InputAction.IA_PRIMARY,hoverText:item.label,maxDistance:6}},()=>guardOpen(item.open))
+   pointerEventsSystem.onPointerDown({entity:item.entity,opts:{button:InputAction.IA_PRIMARY,hoverText:item.label,maxDistance:6}},()=>guardOpen(()=>void useDesk(item.entity!,item.key,item.open)))
    // Mouse pointer/touch interaction is also supported in unlocked pointer mode.
-   pointerEventsSystem.onPointerDown({entity:item.entity,opts:{button:InputAction.IA_POINTER,hoverText:item.label,maxDistance:6}},()=>guardOpen(item.open))
+   pointerEventsSystem.onPointerDown({entity:item.entity,opts:{button:InputAction.IA_POINTER,hoverText:item.label,maxDistance:6}},()=>guardOpen(()=>void useDesk(item.entity!,item.key,item.open)))
    registered.set(item.key,item.entity)
  }
  // Keep watching for targets recreated by scene reloads; register each entity only once.
 }
 
-export function setupWorldInteractions(){engine.addSystem(installInteractions)}
+export function setupWorldInteractions(){engine.addSystem(updateOutpostPlayer);engine.addSystem(installInteractions)}
