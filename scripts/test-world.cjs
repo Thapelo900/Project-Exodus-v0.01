@@ -153,7 +153,32 @@ for(const [index,p] of city.entries()){
  if(!p.hp)continue
  const start=point(p.x-1.4,p.z),end=point(p.x,p.z)
  if(p.kind==='Cargo'&&nav.groundStep(5,start,end,false,true).x===p.x)steps++
- if(p.hp===200){
+ const interior=load('./metroInteriors').interiorFor(p)
+ if(interior){
+  const a=p.yaw*Math.PI/180,s=Math.sin(a),c=Math.cos(a)
+  const at=(x,z)=>({x:p.x+c*x+s*z,y:p.y+1,z:p.z-s*x+c*z})
+  const x=interior.floors===1?0:1.4
+  const depth=interior.floors===1?1.2:5.1
+  const axis={x:s,y:0,z:c}
+  const outside=interior.floors===1?1.47:5.15
+  assert([at(x,-outside),at(x,outside)].some(q=>{
+   const ground=Math.max(nav.surfaceCm(q.x,q.z)/100,metro.pavementHeight(q.x,q.z))
+   return !metro.cityAt(q.x,q.z)&&Math.abs(ground-p.y-.05*interior.yScale)<.35
+  }),p.kind+' accessible ground approach')
+  const through=at(x,-depth)
+  assert(!nav.crossesWall(through,at(x,depth)),p.kind+' doorway')
+  assert.notEqual(metro.cityRay(through,axis,2*depth).index,index)
+  const from=at(interior.floors===1?1.49:5.1,0)
+  const direction={x:-c,y:0,z:s}
+  const inside=at(interior.floors===1?.75:4.15,0)
+  assert(nav.crossesWall(from,inside),p.kind+' wall')
+  const aim={...from,y:p.y+.55}
+  assert.equal(metro.cityRay(aim,direction,1).index,index)
+  metro.demolished.add(index)
+  assert(!nav.crossesWall(from,inside))
+  assert.notEqual(metro.cityRay(aim,direction,1).index,index)
+  metro.demolished.delete(index)
+ }else if(p.hp===200){
   assert(nav.crossesWall(start,end))
   assert.equal(metro.cityRay({x:p.x,y:p.y+1,z:p.z-5.1},{x:0,y:0,z:1},2).index,index)
   metro.demolished.add(index)
@@ -223,3 +248,35 @@ const plan=load('./construction').blueprint
 assert.equal(plan('wall',120,380,90,0).position.x,122)
 assert.equal(plan('platform',120,380,0,1).deck,4.7)
 console.log('Bridge protection and base grid passed')
+const {roomLoot,withinPickupFloor}=load('./roomLoot')
+const zone=config.OUTPOST_ZONE
+const accessible=roomLoot.filter(p=>Math.abs(p.x-zone.centerX)>zone.halfWidth||Math.abs(p.z-zone.centerZ)>zone.halfDepth)
+console.log('Indoor pickups',accessible.length,'buildings',new Set(accessible.map(p=>p.building)).size,'excluded',roomLoot.length-accessible.length)
+for(const p of accessible){
+ assert(!nav.crossesWall(p,p),JSON.stringify(p))
+ assert(withinPickupFloor('room-test',{...p,y:p.y+.8},p))
+ assert(!withinPickupFloor('room-test',{...p,y:p.y-2.5},p))
+ assert(!withinPickupFloor('room-test',{...p,y:p.y+3},p))
+ assert(!withinPickupFloor('room-test',{...p,x:p.x+2},p))
+}
+const {supplySpawns,reservePacks}=load('./roomLoot')
+const {newGuns}=load('./arsenal')
+assert.equal(new Set(supplySpawns.map(p=>p.building+'-'+p.floor)).size,supplySpawns.length)
+for(const p of supplySpawns)assert(!nav.crossesWall(p,p),JSON.stringify(p))
+for(const gun of [...Object.keys(newGuns),...Object.keys(config.WEAPONS)]){
+ const ammo=({'pulse-rifle':'rifle','rail-pistol':'pistol',scattergun:'shotgun'})[gun]||gun
+ for(const indoor of [false,true]){
+  const pool=supplySpawns.filter(p=>(p.building>=0)===indoor)
+  assert(pool.some(p=>p.kind==='gun-'+gun),gun)
+  assert(pool.some(p=>p.kind==='ammo-'+ammo),ammo)
+  if(gun in newGuns)assert(reservePacks['ammo-'+ammo]>0)
+ }
+}
+assert(!supplySpawns.some(p=>p.building===-2))
+const outdoors=supplySpawns.filter(p=>p.building<0)
+assert.equal(outdoors.filter(p=>p.kind==='petrol').length,14)
+for(const p of outdoors){
+ assert(!config.isInsideOutpost(p)&&!config.isOnMutantBridge(p))
+ for(const q of outdoors)if(p!==q)assert(Math.hypot(p.x-q.x,p.z-q.z)>2.5)
+}
+console.log('Checked all 8 indoor and outdoor guns, unique pickup IDs, matching ammo and 14 petrol caches',supplySpawns.length)

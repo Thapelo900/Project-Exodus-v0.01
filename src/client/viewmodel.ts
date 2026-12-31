@@ -1,9 +1,13 @@
 import { Animator, Entity, GltfContainer, Material, MaterialTransparencyMode, MeshRenderer, Transform, VisibilityComponent, engine } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
-import type { WeaponId } from '../shared/config'
-
-const models: Record<WeaponId,string> = {
-  'pulse-rifle':'FPS_Rifle', 'rail-pistol':'FPS_Pistol', scattergun:'FPS_Shotgun'
+import { gunBase, type GunId } from '../shared/arsenal'
+import { gunVisuals } from './gunVisuals'
+type LoadedGun = Exclude<GunId,'empty'>
+const models:Record<LoadedGun,string>={
+  'pulse-rifle':'assets/Models/FPS/FPS_Rifle.glb','rail-pistol':'assets/Models/FPS/FPS_Pistol.glb',
+  scattergun:'assets/Models/FPS/FPS_Shotgun.glb',
+  viper:gunVisuals.viper.fps,spectre:gunVisuals.spectre.fps,nova:gunVisuals.nova.fps,
+  talon:gunVisuals.talon.fps,arc:gunVisuals.arc.fps
 }
 const durations = {
   Idle:0, Walking:0, Sprinting:0, Firing:.075, Recoil:.18, Reloading:1.1,
@@ -11,14 +15,22 @@ const durations = {
 }
 type Clip = keyof typeof durations
 let model: Entity | undefined
-let current: WeaponId | undefined
+let current: LoadedGun | undefined
 let clip: Clip | undefined
 let remaining=0, speed=0, dip=0, elapsed=0
 let last:Vector3|undefined
-const shotProfiles = {
+const basicProfiles = {
  'pulse-rifle': {caseSrc:'assets/Models/FPS/SpentRifle.glb',flashSrc:'Images/ui/flash-rifle.png',muzzle:[.024,-.032,1.035],port:[.166,-.072,.51],size:.29,duration:.062,speed:1.42},
  'rail-pistol': {caseSrc:'assets/Models/FPS/SpentPistol.glb',flashSrc:'Images/ui/flash-pistol.png',muzzle:[.05,-.007,.663],port:[.105,-.024,.49],size:.14,duration:.047,speed:1.13},
  scattergun: {caseSrc:'assets/Models/FPS/SpentShotgun.glb',flashSrc:'Images/ui/flash-shotgun.png',muzzle:[.007,-.031,1.113],port:[.175,-.079,.52],size:.41,duration:.074,speed:.94}
+}
+const shotProfiles = {
+ ...basicProfiles,
+ viper:{...basicProfiles['pulse-rifle'],muzzle:[.052,-.038,.92],size:.21,duration:.041},
+ spectre:{...basicProfiles['pulse-rifle'],muzzle:[-.042,-.018,1.323],size:.44,duration:.082},
+ nova:{...basicProfiles.scattergun,muzzle:[.007,-.031,1.113],size:.39},
+ talon:{...basicProfiles['rail-pistol'],muzzle:[.037,-.005,.731],size:.24},
+ arc:{...basicProfiles['pulse-rifle'],muzzle:[.009,-.03,1.1],size:.32}
 }
 let rig:Entity,phase=0,stride=0,recoil=0,kickSide=0
 const muzzleFX:{e:Entity,age:number,life:number,smoke:boolean,x:number,y:number,z:number,dx:number,dy:number,dz:number,size:number}[]=[]
@@ -28,23 +40,24 @@ function animateRig(dt:number,running:boolean){
   stride+=((moving?1:0)-stride)*(1-Math.exp(-dt*(moving?9:18)))
   phase=(phase+dt*Math.min(13,speed*1.45)*stride)%(Math.PI*2)
   const sway=Math.sin(phase),step=Math.cos(phase*2),a=stride
-  const weight=current==='scattergun'?1.12:current==='rail-pistol'?.76:1
+  const weight=current==='spectre'?1.28:current==='viper'?.82:current&&gunBase(current)==='scattergun'?1.12:current&&gunBase(current)==='rail-pistol'?.76:1
   const kick=recoil*(1-Math.exp(-flashAge*115))*Math.exp(-flashAge*16)
   t.position=Vector3.create(.018*sway*a*weight,(-.018+.012*step)*a+.004*kick,-.012*a-.018*kick)
   t.rotation=Quaternion.fromEulerDegrees((1.4+step*.85)*a-1.5*kick,a*sway*1.3+kickSide*kick,(-3.4+2.2*sway)*a*weight+kickSide*kick*.7)
 }
 // Sample the same camera-relative barrel used by the flash, including sprint sway.
 export function muzzlePosition(id:string){
-  if(!current||id!==current||!clip||model===undefined)return
+  if(!current||(id!==current&&id!==gunBase(current))||!clip||model===undefined)return
   const cam=Transform.getOrNull(engine.CameraEntity),pose=Transform.getOrNull(rig)
   if(!cam||!pose)return
   const p=shotProfiles[current].muzzle
   const offset=Vector3.add(pose.position,Vector3.rotate(Vector3.create(p[0],p[1],p[2]),pose.rotation))
   return Vector3.add(cam.position,Vector3.rotate(offset,cam.rotation))
 }
-function emitMuzzle(id:WeaponId){
+function emitMuzzle(id:LoadedGun){
   const profile=shotProfiles[id],p=profile.muzzle
-  let sparks=id==='scattergun'?10:id==='pulse-rifle'?6:4,clouds=id==='scattergun'?3:2
+  const base=gunBase(id)
+  let sparks=base==='scattergun'?10:base==='pulse-rifle'?6:4,clouds=base==='scattergun'?3:2
   for(const fx of muzzleFX){
     if(fx.age<fx.life||(fx.smoke?clouds:sparks)<=0)continue
     if(fx.smoke)clouds--;else sparks--
@@ -57,8 +70,8 @@ function emitMuzzle(id:WeaponId){
     fx.size=fx.smoke?profile.size*(.51+Math.random()*.52):.004+Math.random()*.004
   }
 }
-const flashes=new Map<WeaponId,Entity>()
-const casings:{entity:Entity,id:WeaponId,age:number,spin:number,lift:number}[]=[]
+const flashes=new Map<LoadedGun,Entity>()
+const casings:{entity:Entity,id:LoadedGun,age:number,spin:number,lift:number}[]=[]
 let flashAge=1,flashAngle=0
 
 function play(next:Clip,repeat=false){
@@ -67,13 +80,13 @@ function play(next:Clip,repeat=false){
   clip=next
   remaining=durations[next]
 }
-function load(id:WeaponId){
+function load(id:LoadedGun){
   if(model!==undefined)engine.removeEntity(model)
   current=id
   clip=undefined
   model=engine.addEntity()
   Transform.create(model,{parent:rig})
-  GltfContainer.create(model,{src:'assets/Models/FPS/'+models[id]+'.glb',visibleMeshesCollisionMask:0,invisibleMeshesCollisionMask:0})
+  GltfContainer.create(model,{src:models[id],visibleMeshesCollisionMask:0,invisibleMeshesCollisionMask:0})
   Animator.create(model,{states:(Object.keys(durations) as Clip[]).map(name=>({
     clip:name,loop:durations[name]===0,playing:false,speed:1,shouldReset:true
   }))})
@@ -85,7 +98,7 @@ function visible(e:Entity,value:boolean){
 export function kickViewModel(){
   if(model===undefined||!clip||clip==='Unequip')return
   play('Firing',true)
-  recoil=current==='scattergun'?1.4:current==='rail-pistol'?.8:1
+  recoil=current==='spectre'?1.65:current==='viper'?.58:current==='nova'?1.16:current==='arc'?.78:current==='scattergun'?1.4:current==='rail-pistol'?.8:1
   kickSide=Math.random()*.9-.45
   if(current)emitMuzzle(current)
   flashAge=0
@@ -100,7 +113,7 @@ export function kickViewModel(){
 }
 export function emptyViewModel(){if(clip!=='Unequip')play('Empty',true)}
 export function reloadViewModel(){if(clip!=='Unequip')play('Reloading',true)}
-export function switchViewModel(id:WeaponId){
+export function switchViewModel(id:GunId){
   if(current===id&&remaining<=0)play('Inspection')
 }
 export function interactViewModel(){dip=.35;elapsed=0}
@@ -145,7 +158,7 @@ function effects(dt:number,show:boolean){
     c.age+=dt
   }
 }
-export function setupFirstPersonViewModel(weapon:()=>WeaponId,show:()=>boolean,shift:()=>boolean){
+export function setupFirstPersonViewModel(weapon:()=>GunId,show:()=>boolean,shift:()=>boolean){
   rig=engine.addEntity()
   Transform.create(rig,{parent:engine.CameraEntity})
   const haze=Material.Texture.Common({src:'Images/ui/combat-smoke.png'})
@@ -162,7 +175,7 @@ export function setupFirstPersonViewModel(weapon:()=>WeaponId,show:()=>boolean,s
     visible(e,false)
     muzzleFX.push({e,smoke,age:1,life:0,x:0,y:0,z:0,dx:0,dy:0,dz:0,size:0})
   }
-  for(const id of Object.keys(shotProfiles) as WeaponId[]){
+  for(const id of Object.keys(shotProfiles) as LoadedGun[]){
     const profile=shotProfiles[id],e=engine.addEntity()
     Transform.create(e,{parent:rig})
     MeshRenderer.setPlane(e)
@@ -170,7 +183,7 @@ export function setupFirstPersonViewModel(weapon:()=>WeaponId,show:()=>boolean,s
     Material.setPbrMaterial(e,{texture,emissiveTexture:texture,emissiveColor:Color4.White(),emissiveIntensity:2.2,transparencyMode:MaterialTransparencyMode.MTM_ALPHA_BLEND,castShadows:false})
     visible(e,false)
     flashes.set(id,e)
-    for(let i=0;i<(id==='pulse-rifle'?5:3);i++){
+    for(let i=0;i<(id==='viper'?7:gunBase(id)==='pulse-rifle'?5:3);i++){
       const entity=engine.addEntity()
       Transform.create(entity,{parent:rig})
       GltfContainer.create(entity,{src:profile.caseSrc,visibleMeshesCollisionMask:0,invisibleMeshesCollisionMask:0})
@@ -180,7 +193,8 @@ export function setupFirstPersonViewModel(weapon:()=>WeaponId,show:()=>boolean,s
   }
   engine.addSystem(dt=>{
     remaining=Math.max(0,remaining-dt)
-    const active=show()
+    const id=weapon()
+    const active=show() && id!=='empty'
     if(!active)effects(dt,false)
     if(!active){
       if(model!==undefined&&clip){Transform.getMutable(model).position.y=0;visible(model,false);Animator.stopAllAnimations(model,true);clip=undefined}
@@ -188,7 +202,6 @@ export function setupFirstPersonViewModel(weapon:()=>WeaponId,show:()=>boolean,s
       return
     }
     effects(dt,true)
-    const id=weapon()
     if(model===undefined||!clip){
       if(current!==id||model===undefined)load(id)
       else {visible(model,true);play('Equip')}

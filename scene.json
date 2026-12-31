@@ -953,7 +953,7 @@
   "worldConfiguration": {
     "name": "projectexodus.dcl.eth",
     "skyboxConfig": {
-      "fixedTime": 48000
+      "fixedTime": 82800
     },
     "placesConfig": {
       "optOut": false
@@ -962,6 +962,7 @@
   "authoritativeMultiplayer": true,
   "creator": "0x371e1de3d5faad620f84dfe4f84252667cb0d5de",
   "skyboxConfig": {
+    "fixedTime": 82800,
     "transitionMode": 0
   },
   "source": {

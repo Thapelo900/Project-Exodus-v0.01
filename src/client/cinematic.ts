@@ -120,7 +120,7 @@ export function finishIntroCinematic() {
   if (video) { video.playing = false; video.position = 0 }
   showScreen(false)
   if (previousCameraMode !== undefined) {
-    CameraMode.createOrReplace(engine.CameraEntity, { mode: clientState.insideOutpost ? previousCameraMode : CameraType.CT_FIRST_PERSON })
+    CameraMode.createOrReplace(engine.CameraEntity, { mode: clientState.insideOutpost ? CameraType.CT_THIRD_PERSON : CameraType.CT_FIRST_PERSON })
     previousCameraMode = undefined
   }
   const finish = onFinished

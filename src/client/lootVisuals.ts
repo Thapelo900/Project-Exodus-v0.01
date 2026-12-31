@@ -1,3 +1,6 @@
+import { WEAPONS, isWeaponId } from '../shared/config'
+import { hasGunVisual, worldGuns } from './gunVisuals'
+import { gunBase, newGuns } from '../shared/arsenal'
 import { GltfContainer, TextShape, Billboard, BillboardMode, Entity, Material, MaterialTransparencyMode, MeshRenderer, Transform, engine } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { LootState } from '../shared/schemas'
@@ -6,6 +9,11 @@ type LootVisual = { root:Entity; label?:Entity; icon:Entity; lastPosition:Vector
 const visuals = new Map<string, LootVisual>()
 
 const styleFor = (kind:string) => {
+  const ammoId=kind.slice(5)
+  if(kind.startsWith('ammo-')&&hasGunVisual(ammoId)){
+    const base=gunBase(ammoId)
+    kind=base==='scattergun'?'ammo-shotgun':base==='rail-pistol'?'ammo-pistol':'ammo-rifle'
+  }
   if(kind==='medkit')return {image:'images/loot-medkit.png',color:'#ff2525ff'}
   if(kind==='shield-cell')return {image:'Images/loot-shield.png',color:'#39aaffff'}
   if(kind==='water')return {image:'images/loot-water.png',color:'#25a9ffff'}
@@ -18,6 +26,9 @@ const styleFor = (kind:string) => {
 }
 
 function crate(kind:string){
+ const gun=kind.slice(4)
+ if(kind.startsWith('gun-')&&(isWeaponId(gun)||hasGunVisual(gun)))return worldGuns[gun].world
+ if(kind==='petrol')return 'assets/Models/YardGas.glb'
  return kind==='build-kit'?'assets/Models/YardKit.glb':kind==='jetpack'?'assets/Models/YardJet.glb':kind==='gas'?'assets/Models/YardGas.glb':''
 }
 function createVisual(parent:Entity,kind:string,amount:number,position:Vector3):LootVisual{
@@ -29,7 +40,7 @@ function createVisual(parent:Entity,kind:string,amount:number,position:Vector3):
   const model=crate(kind)
   if(model){
     const icon=engine.addEntity()
-    Transform.create(icon,{parent:root})
+    Transform.create(icon,{parent:root,scale:kind.startsWith('gun-')?Vector3.create(1.75,1.75,1.75):Vector3.One(),rotation:kind.startsWith('gun-')?Quaternion.fromEulerDegrees(0,90,0):Quaternion.Identity()})
     GltfContainer.create(icon,{src:model,visibleMeshesCollisionMask:0,invisibleMeshesCollisionMask:0})
     return {root,icon,lastPosition:Vector3.clone(position),phase:'idle',age:0,seed:Math.random()*10}
   }
@@ -39,17 +50,23 @@ function createVisual(parent:Entity,kind:string,amount:number,position:Vector3):
   return {root,icon,lastPosition:Vector3.clone(position),phase:'idle',age:0,seed:Math.random()*10}
 }
 
-function ammoLabel(v:LootVisual,kind:string,amount:number,visible:boolean){
+function ammoLabel(v:LootVisual,kind:string,amount:number,visible:boolean,eligible:boolean){
   if(!kind.startsWith('ammo-')&&!crate(kind))return
   if(!visible){
     if(v.label!==undefined){engine.removeEntity(v.label);v.label=undefined}
     return
   }
-  if(v.label!==undefined)return
+  const id=kind.slice(4)
+  const text=kind.startsWith('gun-')?(hasGunVisual(id)?newGuns[id].name:isWeaponId(id)?WEAPONS[id].name:id).toUpperCase()+(eligible?'':'  -  REQUIRES 0/0'):
+    kind==='build-kit'?'BUILD KIT +1':kind==='petrol'?'VEHICLE PETROL +200 M':kind==='gas'?'JET FUEL +40':kind==='jetpack'?'JETPACK':kind.slice(5).toUpperCase()+' AMMO  +'+amount
+  if(v.label!==undefined){
+    if(TextShape.get(v.label).text!==text)TextShape.getMutable(v.label).text=text
+    return
+  }
   const label=v.label=engine.addEntity()
   Transform.create(label,{parent:v.root,position:Vector3.create(0,1.48,0)})
   Billboard.create(label,{billboardMode:BillboardMode.BM_Y})
-  TextShape.create(label,{text:kind==='build-kit'?'BUILD KIT +1':kind==='gas'?'JET FUEL +40':kind==='jetpack'?'JETPACK':kind.slice(5).toUpperCase()+' AMMO  +'+amount,fontSize:2.5,textColor:Color4.White(),outlineColor:Color4.Black(),outlineWidth:.22})
+  TextShape.create(label,{text,fontSize:kind.startsWith('gun-')?3:2.5,textColor:kind.startsWith('gun-')?Color4.fromHexString('#ffdb55ff'):Color4.White(),outlineColor:Color4.Black(),outlineWidth:.22})
 }
 
 function destroyVisual(visual:LootVisual){if(visual.label!==undefined)engine.removeEntity(visual.label);engine.removeEntity(visual.icon);engine.removeEntity(visual.root)}
@@ -59,14 +76,15 @@ function lootVisualSystem(dt:number,eligible:(kind:string,id:string)=>boolean){
   const player=Transform.getOrNull(engine.PlayerEntity)?.position
   for(const[entity,loot,transform]of engine.getEntitiesWith(LootState,Transform)){
     if(player&&loot.active&&(transform.position.x-player.x)**2+(transform.position.z-player.z)**2>85**2)continue
-    if(!eligible(loot.kind,loot.lootId))continue
+    const available=eligible(loot.kind,loot.lootId)
+    if(!available&&!loot.kind.startsWith('gun-')&&!loot.kind.startsWith('ammo-'))continue
     seen.add(loot.lootId)
     let visual=visuals.get(loot.lootId)
     if(!visual&&loot.active){visual=createVisual(entity,loot.kind,loot.amount,transform.position);visuals.set(loot.lootId,visual)}
     if(!visual)continue
-    ammoLabel(visual,loot.kind,loot.amount,!!player&&loot.active&&Vector3.distanceSquared(player,transform.position)<18*18)
+    ammoLabel(visual,loot.kind,loot.amount,!!player&&loot.active&&Vector3.distanceSquared(player,transform.position)<(loot.kind.startsWith('gun-')?32*32:18*18)&&Math.abs(player.y-transform.position.y)<2.1,available)
     if(loot.active&&player&&(transform.position.x-player.x)**2+(transform.position.z-player.z)**2>32**2)continue
-    if(loot.active){visual.lastPosition=Vector3.clone(transform.position);const t=Transform.getMutable(visual.root),pulse=1+Math.sin(now*4+visual.seed)*.06;t.position.y=.45+Math.sin(now*2.6+visual.seed)*.16;t.rotation=Quaternion.fromEulerDegrees(0,now*42+visual.seed*20,0);const glitch=Math.sin(now*19+visual.seed)>.93?1.16:1;if(!crate(loot.kind))Transform.getMutable(visual.icon).scale=Vector3.create(1.65*glitch,1.65/glitch,1)}
+    if(loot.active){visual.lastPosition=Vector3.clone(transform.position);const t=Transform.getMutable(visual.root),pulse=1+Math.sin(now*4+visual.seed)*.06;t.position.y=(loot.kind.startsWith('gun-')?.85:.45)+Math.sin(now*2.6+visual.seed)*.16;t.rotation=Quaternion.fromEulerDegrees(0,now*42+visual.seed*20,0);const glitch=Math.sin(now*19+visual.seed)>.93?1.16:1;if(!crate(loot.kind))Transform.getMutable(visual.icon).scale=Vector3.create(1.65*glitch,1.65/glitch,1)}
     else if(visual.phase==='idle'){visual.phase='pickup';visual.age=0;const t=Transform.getMutable(visual.root);t.parent=engine.RootEntity;t.position=Vector3.add(visual.lastPosition,Vector3.create(0,.5,0))}
   }
   for(const[id,visual]of visuals){

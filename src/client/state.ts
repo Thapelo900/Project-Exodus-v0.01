@@ -70,6 +70,7 @@ export const clientState = {
   missionDistance: 0,
   missionCompletionSent: '',
   eliminationDismissed: false,
+  enemyHitLoss: 0,
   enemyTargetName: '',
   enemyTargetHp: 0,
   enemyTargetMaxHp: 0,

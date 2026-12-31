@@ -1,3 +1,4 @@
+import { arenaWallAt } from './arenaShell'
 import { cityAt } from './metro'
 import { shoreline } from './shore'
 import { propTops } from './climbGrid'
@@ -15,9 +16,12 @@ function unpack(rows:string[]){
 const land=unpack(landRows),walls=unpack(wallRows)
 // Only the preserved Outpost still uses the baked collision map.
 function legacy(x:number,z:number){return Math.abs(x-96)<42&&Math.abs(z-112)<42}
+export function vehicleWall(x:number,z:number){
+ return legacy(x,z)?occupied(walls,Math.floor(x*2),Math.floor(z*2)):arenaWallAt(x,z)
+}
 function blocked(ix:number,iz:number){
  const x=ix*.5+.25,z=iz*.5+.25
- return legacy(x,z)?occupied(walls,ix,iz):!!cityAt(x,z)
+ return legacy(x,z)?occupied(walls,ix,iz):arenaWallAt(x,z)||!!cityAt(x,z)
 }
 // Decode once so each enemy step only needs a grid lookup.
 const heights=new Uint8Array(960*960)

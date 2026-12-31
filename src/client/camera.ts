@@ -3,43 +3,74 @@ import { isInsideOutpost } from '../shared/config'
 import { clientState } from './state'
 
 // The SDK restores the player's preferred view when the override is removed.
-export function setupFirstPersonEnforcement(dead:()=>boolean) {
-  const lockArea = engine.addEntity()
-  Transform.create(lockArea, { position: { x: 240, y: 0, z: 240 } })
-  let previousInside = true
+export function setupFirstPersonEnforcement(dead:()=>boolean,riding:()=>boolean=()=>false,entering:()=>boolean=()=>false) {
+  let lockArea:ReturnType<typeof engine.addEntity>|undefined
+  let mismatch=0
+  function release(){
+    if(lockArea!==undefined){
+      CameraModeArea.deleteFrom(lockArea)
+      engine.removeEntity(lockArea)
+      lockArea=undefined
+    }
+    mismatch=0
+  }
+  let previousThird:boolean|undefined
+  let previousInside:boolean|undefined
   let archiveWasOpen=false
-  engine.addSystem(() => {
+  engine.addSystem((dt) => {
     const player = Transform.getOrNull(engine.PlayerEntity)
     if (!player) return
     const inside = isInsideOutpost(player.position)
     clientState.insideOutpost = inside
-    if (inside !== previousInside) {
-      if (inside) CameraModeArea.deleteFrom(lockArea)
-      else CameraModeArea.create(lockArea, {
-        area: { x: 480, y: 1024, z: 480 },
-        mode: CameraType.CT_FIRST_PERSON
-      })
+    if (riding() || dead() || clientState.cinematicActive) {
+      release()
+      previousInside=undefined
+      return
     }
-    const archiveOpen=dead()||clientState.memoryStoryOpen||clientState.dataStoryOpen||clientState.controlsOpen||clientState.mapOpen||clientState.inventoryOpen
+    const third=inside||entering()
+    const wanted=third ? CameraType.CT_THIRD_PERSON : CameraType.CT_FIRST_PERSON
+    const reported=CameraMode.getOrNull(engine.CameraEntity)?.mode
+    mismatch=!entering() && (reported!==wanted || (!third && !cameraAtPlayer())) ? mismatch+dt : 0
+    // Let Explorer process the old area's exit before entering the next one.
+    // CameraMode is renderer feedback. Never write the requested mode into it.
+    if (lockArea!==undefined && (third!==previousThird || mismatch>1.25)) {
+      release()
+    } else if (lockArea===undefined) {
+      lockArea=engine.addEntity()
+      Transform.create(lockArea,{position:{...player.position}})
+      CameraModeArea.create(lockArea,{area:{x:16,y:16,z:16},mode:wanted})
+    } else {
+      const center=Transform.get(lockArea).position
+      const p=player.position
+      if(Math.max(Math.abs(p.x-center.x),Math.abs(p.y-center.y),Math.abs(p.z-center.z))>3){
+        Transform.getMutable(lockArea).position={...p}
+      }
+    }
+    previousThird=third
+    clientState.mobileThirdPerson=third
+    const archiveOpen=clientState.memoryStoryOpen||clientState.dataStoryOpen||clientState.controlsOpen||clientState.mapOpen||clientState.inventoryOpen||clientState.shopOpen||clientState.missionTerminalOpen||clientState.badgesOpen||clientState.welcomeOpen
     if (inside !== previousInside || archiveWasOpen!==archiveOpen) {
       archiveWasOpen=archiveOpen
       previousInside = inside
       clientState.scopeToggled = false
-      PointerLock.createOrReplace(engine.CameraEntity, { isPointerLocked: !inside && !archiveOpen && !clientState.mapOpen })
-    }
-    if(dead())return
-    if (!inside || clientState.isMobile) {
-      const wanted = inside && clientState.mobileThirdPerson ? CameraType.CT_THIRD_PERSON : CameraType.CT_FIRST_PERSON
-      if (CameraMode.getOrNull(engine.CameraEntity)?.mode !== wanted) CameraMode.createOrReplace(engine.CameraEntity, { mode: wanted })
+      PointerLock.createOrReplace(engine.CameraEntity, { isPointerLocked: !clientState.isMobile && !archiveOpen })
     }
   })
 }
 
-export function setMobileThirdPerson(enabled: boolean) {
-  clientState.mobileThirdPerson = enabled
-  CameraMode.createOrReplace(engine.CameraEntity, { mode: clientState.insideOutpost && enabled ? CameraType.CT_THIRD_PERSON : CameraType.CT_FIRST_PERSON })
+export function setMobileThirdPerson(_enabled: boolean) {
+  clientState.mobileThirdPerson = clientState.insideOutpost
+}
+
+function cameraAtPlayer() {
+  const player=Transform.getOrNull(engine.PlayerEntity)?.position
+  const camera=Transform.getOrNull(engine.CameraEntity)?.position
+  if (!player || !camera) return false
+  // Wait for the actual camera to reach the player before drawing the weapon.
+  return Math.hypot(camera.x-player.x,camera.z-player.z)<.65 && Math.abs(camera.y-player.y)<2.6
 }
 
 export function isFirstPersonCamera() {
-  return CameraMode.getOrNull(engine.CameraEntity)?.mode !== CameraType.CT_THIRD_PERSON
+  const mode=CameraMode.getOrNull(engine.CameraEntity)?.mode
+  return !clientState.insideOutpost && mode!==CameraType.CT_THIRD_PERSON && cameraAtPlayer()
 }

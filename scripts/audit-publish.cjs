@@ -28,6 +28,15 @@ async function report() {
     for (let n=1; n<=30; n++) refs.push('Images/badges/badge-'+String(n).padStart(2,'0')+suffix+'.png')
   }
   for (const terminal of ['MissionDesk','GearDesk','TraderDesk','BadgeDesk','Arrival']) refs.push('assets/Models/Metro/'+terminal+'.glb')
+  for (const file of fs.readdirSync('assets/Models/Metro/Interiors')) {
+    if (file.endsWith('.glb')) refs.push('assets/Models/Metro/Interiors/'+file)
+  }
+  for (const asset of ['Taxi','Blaze','ArenaVenue','Network','Rover','Courier']) refs.push('assets/Models/Metro/'+asset+'.glb')
+  for (const name of ['Viper','Spectre','Nova','Talon','Arc']) {
+    refs.push('assets/Models/FPS/FPS_'+name+'.glb','assets/Models/Avatar'+name+'.glb','Images/ui/onyx-'+name.toLowerCase()+'.png')
+  }
+  for (const fx of ['viper-shot','spectre-shot','nova-shot','talon-shot','arc-shot','metal-hit','mutant-hit']) refs.push('assets/Audio/User/'+fx+'.mp3')
+  for(const mesh of ['AvatarRifle','AvatarShotgun','AvatarPistol','DriverPull']) refs.push('assets/Models/'+mesh+'.glb')
   const names = new Set(current.map(s=>s.toLowerCase()))
   const missing = [...new Set(refs.filter(x=>!names.has(x.toLowerCase())))]
   console.log('Missing required paths',missing)

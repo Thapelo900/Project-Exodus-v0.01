@@ -16,13 +16,13 @@ const tips:Record<string,string>={
 export function deathHint(cause:string){return tips[cause]??'Recharge your shield before heading back into combat.'}
 type Victim={alive:boolean,joined:boolean,deaths:number,deathCause:string,deathSource:string,deathFocus:Vector3}
 export const shot={active:false,progress:0,source:'',hint:''}
-let camera:Entity|undefined,previous:number|undefined
+let camera:Entity|undefined
 let start=Vector3.Zero(),axis=Vector3.Forward(),target=Vector3.Zero()
 let wasAlive=false
 export function skipDeathCam(){
  if(camera!==undefined){
   if(MainCamera.getOrNull(engine.CameraEntity)?.virtualCameraEntity===camera)
-   MainCamera.createOrReplace(engine.CameraEntity,{virtualCameraEntity:previous})
+   MainCamera.getMutable(engine.CameraEntity).virtualCameraEntity=undefined
   engine.removeEntity(camera)
   camera=undefined
  }
@@ -52,7 +52,7 @@ export function updateDeathCam(p:Victim|null|undefined,dt:number){
   shot.source=p.deathSource||'Hostile forces'
   shot.hint=deathHint(p.deathCause)
   shot.active=true;shot.progress=0
-  previous=MainCamera.getOrNull(engine.CameraEntity)?.virtualCameraEntity
+
   camera=engine.addEntity()
   Transform.create(camera,{position:start})
   VirtualCamera.create(camera,{})

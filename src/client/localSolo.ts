@@ -1,3 +1,9 @@
+import { city as plots } from '../shared/metroLayout'
+import { demolished as wrecks } from '../shared/metro'
+import { vehicleDamage,crossedByCar,runOverDamage } from '../shared/taxi'
+import { gunStats, welcomeKit, gunBase, clearDry, dryFire, grantGunLoot } from '../shared/arsenal'
+import { reportHit } from './hitFeedback'
+import { supplySpawns, reservePacks, withinPickupFloor } from '../shared/roomLoot'
 import { hitZone, detachable, bulletSpeed, wallDistance } from '../shared/ballistics'
 import { impact, tracer } from './ballistics'
 import { nearStep } from '../shared/groundNavigation'
@@ -32,7 +38,6 @@ import {
   LOCATIONS,
   MISSION_ORDER,
   MISSIONS,
-  WEAPONS,
   OUTPOST_ZONE,
   isInsideOutpost,
   type BuildKind,
@@ -187,16 +192,16 @@ function makeBot(index: number, forcedVariant?:EnemyVariant, missionNumber=1, sp
 }
 
 function makeLoot(index: number) {
-  const spawn = WORLD_LOOT_SPAWNS[index % WORLD_LOOT_SPAWNS.length]
+  const cache = index < WORLD_LOOT_SPAWNS.length ? undefined : supplySpawns[index - WORLD_LOOT_SPAWNS.length]
+  const spawn = cache ?? WORLD_LOOT_SPAWNS[index]
   const kinds = ['ammo-rifle','ammo-shotgun','ammo-pistol','bomb','materials','medkit','ammo-rifle','shield-cell','ammo-pistol','water'] as const
-  const kind = spawn===BRIDGE_LOOT_SPAWNS[0]?'ammo-rifle':spawn===BRIDGE_LOOT_SPAWNS[1]?'ammo-pistol':spawn===BRIDGE_LOOT_SPAWNS[2]?'ammo-shotgun':kinds[index % kinds.length]
-  // The Outpost is a safe staging area: no loose bullets or bombs spawn inside it.
+  const kind = cache?.kind ?? (spawn===BRIDGE_LOOT_SPAWNS[0]?'gun-rail-pistol':spawn===BRIDGE_LOOT_SPAWNS[1]?'ammo-pistol':spawn===BRIDGE_LOOT_SPAWNS[2]?'ammo-rifle':kinds[index % kinds.length])
   const insideOutpost = Math.abs(spawn.x - OUTPOST_ZONE.centerX) <= OUTPOST_ZONE.halfWidth && Math.abs(spawn.z - OUTPOST_ZONE.centerZ) <= OUTPOST_ZONE.halfDepth
   if (insideOutpost) return
-  const amount = kind === 'ammo-rifle' ? 30 : kind === 'ammo-shotgun' ? 8 : kind === 'ammo-pistol' ? 18 : kind === 'materials' ? 5 : 1
+  const amount = reservePacks[kind] || (kind === 'ammo-rifle' ? 30 : kind === 'ammo-shotgun' ? 8 : kind === 'ammo-pistol' ? 18 : kind === 'materials' ? 5 : 1)
   const entity = engine.addEntity()
   Transform.create(entity, { position: Vector3.create(spawn.x, spawn.y ?? 1.05, spawn.z), scale: Vector3.create(0.85, 0.85, 0.85) })
-  LootState.create(entity, { lootId: `local-loot-${index}`, kind, amount, active: true })
+  LootState.create(entity, { lootId: cache ? `room-${cache.building}-${cache.floor}` : `local-loot-${index}`, kind, amount, active: true })
   lootEntities.push(entity)
 }
 
@@ -232,17 +237,20 @@ export function startLocalSolo(difficulty: Difficulty = 'normal') {
   })
   playerEntity = engine.addEntity()
   const profile = getPlayer()
+  clearDry(profile?.userId.toLowerCase() ?? 'local-player')
+  carHits.clear();propDamage.clear()
+  lastLocalShot=0
+  localReloadUntil=0
   PlayerState.create(playerEntity, {
+    ...welcomeKit,
     playerId: profile?.userId.toLowerCase() ?? 'local-player', displayName: profile?.name ?? 'Exodus Runner',
-    hp: 100, shield: 50, kills: 0, deaths: 0, materials: GAME.startingMaterials, buildStock:0,missionParts:0,claimedParts:'',boostId:0,jetpack:false,gas:0,researchLevel:0, workshopGun:'',
-    equippedWeapon: 'pulse-rifle', ammoRifle: 0, ammoShotgun: 0, ammoPistol: 0,
-    magazineRifle: 0, magazineShotgun: 0, magazinePistol: 0,
-    medkits: 1, shieldCells: 1, water: 2, bombs: 2, lifeCredits: 0, stamina: 100, hunger: 100, thirst: 100,
+    hp: 100, shield: 50, kills: 0, deaths: 0, materials: 0, buildStock:0,missionParts:0,claimedParts:'',petrol:360,boostId:0,jetpack:false,gas:0,researchLevel:0, 
+    equippedWeapon: 'pulse-rifle', lifeCredits: 0, stamina: 100, hunger: 100, thirst: 100,
     missionId: 'reach-city', missionComplete: false, missionsCompleted: 0, mutantKills:0, droneKills:0, lootCollected:0, explosivesUsed:0, healingDone:0, watersUsed:0, tradesCompleted:0, soloMissions:0, coopMissions:0, suppliesDelivered:0, outpostDefenses:0, cleanSweeps:0, locationsDiscovered:0, missionTypesMask:0, noHitMissions:0, headshots:0, legendaryLoot:0, weaponsCollected:0, medkitsUsed:0, ammoRoundsCollected:0, gearTypesMask:0, badgeGearUsedMask:0, badgePlacesMask:0, explosiveKills:0, speedRuns:0, nightMissions:0, missionDamageTaken:0, missionStartedAt:now, joined: true, alive: true
   })
   const initialPlan=deployMissionHostiles(1)
-  MatchState.getMutable(matchEntity).announcement=`${initialPlan.gm.name} â€” MUTANTS ${initialPlan.mutants} â€¢ DRONES ${initialPlan.drones} â€¢ KINGS ${initialPlan.kings}`
-  for (let index = 0; index < WORLD_LOOT_SPAWNS.length; index += 1) makeLoot(index)
+  MatchState.getMutable(matchEntity).announcement=`${initialPlan.gm.name} — MUTANTS ${initialPlan.mutants} • DRONES ${initialPlan.drones} • KINGS ${initialPlan.kings}`
+  for (let index = 0; index < WORLD_LOOT_SPAWNS.length + supplySpawns.length; index += 1) makeLoot(index)
   for (let index = 0; index < GAME.pandoraBoxesPerRound; index += 1) makePandoraBox(index)
   engine.addSystem(localSoloSystem)
 }
@@ -263,22 +271,28 @@ function playerShotClear(target:Entity,origin:Vector3,targetPos:Vector3){
   return clear
 }
 
+let lastLocalShot=0
 let localReloadUntil=0
 export function fireLocalWeapon(direction: Vector3) {
   if(Date.now()<localReloadUntil)return 'Reloading'
   if (!playerEntity) return 'Solo training is loading'
   const player = PlayerState.getMutable(playerEntity)
-  const weapon = WEAPONS[player.equippedWeapon as WeaponId] ?? WEAPONS['pulse-rifle']
-  if (player[weapon.magazineField] <= 0) return 'Magazine empty - reload'
+  const weapon = gunStats(player)
   const playerTransform = Transform.getOrNull(engine.PlayerEntity)
   if (!playerTransform) return 'Player position unavailable'
   if (isInsideOutpost(playerTransform.position)) return 'Weapons are secured inside the Outpost'
+  const now=Date.now()
+  if(now-lastLocalShot<weapon.fireDelayMs)return ''
+  if(player[weapon.magazineField]<=0)return dryFire(player,now)
+  lastLocalShot=now
+  clearDry(player.playerId)
+  const base=gunBase(weapon.gunId)
   player[weapon.magazineField] -= 1
-  player.badgeGearUsedMask |= weapon.id==='pulse-rifle'?BADGE_GEAR.rifle:weapon.id==='rail-pistol'?BADGE_GEAR.pistol:BADGE_GEAR.shotgun
+  player.badgeGearUsedMask |= base==='pulse-rifle'?BADGE_GEAR.rifle:base==='rail-pistol'?BADGE_GEAR.pistol:BADGE_GEAR.shotgun
   const origin = Vector3.create(playerTransform.position.x, playerTransform.position.y + 1.35, playerTransform.position.z)
   const id=--localShotId
-  tracer({id,origin,direction,weapon:weapon.id},true)
-  localRounds.push({id,origin,direction,speed:bulletSpeed(weapon.id),remaining:90,damage:weapon.damage*(1+prestigeCombatChannels())})
+  tracer({id,origin,direction,weapon:base},true)
+  localRounds.push({id,origin,direction,speed:bulletSpeed(base),remaining:Math.max(90,weapon.range),damage:weapon.damage*(1+prestigeCombatChannels())})
   return 'Shot fired'
 }
 let localShotId=0
@@ -303,9 +317,15 @@ function advanceLocalRounds(dt:number,player:ReturnType<typeof PlayerState.getMu
    impact({id,position,direction,part:wall<Infinity?'wall':'',variant:'',critical:false,sever:false,body:position,yaw:0})
    continue
   }
+  damageSoloBot(closest,player,shot.damage,part,critical,id,position,direction)
+ }
+}
+function damageSoloBot(closest:Entity,player:ReturnType<typeof PlayerState.getMutable>,damage:number,part:string,critical:boolean,id:number,position:Vector3,direction:Vector3){
   const bot=BotState.getMutable(closest),t=Transform.getMutable(closest)
   if(part==='head')player.headshots++
-  bot.hp=Math.max(0,bot.hp-shot.damage*(critical?2:1))
+  const before=bot.hp
+  bot.hp=Math.max(0,bot.hp-damage*(critical?2:1))
+  reportHit(bot.botId,bot.hp,Math.round(before-bot.hp),bot.family==='drone')
   const sever=bot.hp===0&&bot.family==='mutant'&&detachable(part)
   impact({id,position,direction,part,variant:bot.variant,critical,sever,body:Vector3.clone(t.position),yaw:2*Math.atan2(t.rotation.y,t.rotation.w)*180/Math.PI})
   if(sever)t.scale=Vector3.create(.001,.001,.001)
@@ -324,20 +344,22 @@ function advanceLocalRounds(dt:number,player:ReturnType<typeof PlayerState.getMu
     if(bot.family==='mutant')player.mutantKills+=1;else if(bot.family==='drone')player.droneKills+=1
     player.materials += bot.variant === 'berserker-mutant' || bot.variant === 'support-drone' ? 5 : 3
   }
- }
 }
 
 export function selectLocalWeapon(weapon: WeaponId) {
   if (!playerEntity) return 'Inventory is loading'
-  PlayerState.getMutable(playerEntity).equippedWeapon = weapon
-  return `${WEAPONS[weapon].name} equipped`
+  const player=PlayerState.getMutable(playerEntity)
+  if(player.equippedWeapon!==weapon)clearDry(player.playerId)
+  player.equippedWeapon=weapon
+  return `${gunStats(player).name} equipped`
 }
 
 export function reloadLocalWeapon() {
   if(Date.now()<localReloadUntil)return 'Reloading'
   if (!playerEntity) return 'Inventory is loading'
   const player = PlayerState.getMutable(playerEntity)
-  const weapon = WEAPONS[player.equippedWeapon as WeaponId] ?? WEAPONS['pulse-rifle']
+  const weapon = gunStats(player)
+  if(weapon.gunId==='empty')return 'Find a gun first'
   const moved = Math.min(weapon.magazine - player[weapon.magazineField], player[weapon.ammoField])
   if (moved <= 0) return player[weapon.magazineField] >= weapon.magazine ? 'Magazine already full' : 'No reserve ammunition'
   localReloadUntil=Date.now()+RELOAD_MS
@@ -432,6 +454,9 @@ export function respawnLocalPlayer(choice: 'continue' | 'rejoin' | 'outpost') {
   const player = PlayerState.getMutable(playerEntity)
   localRounds.length=0
   resetPressure(player.playerId)
+  clearDry(player.playerId)
+  carHits.clear();propDamage.clear()
+  lastLocalShot=0
   localReloadUntil=0
   player.hp = 100
   player.shield = 50
@@ -445,7 +470,7 @@ export function respawnLocalPlayer(choice: 'continue' | 'rejoin' | 'outpost') {
   if (choice === 'continue') {
     // Keep current mission, remaining enemies, kills and pickups exactly where they were.
     match.phase = 'active'
-    match.announcement = 'Mission resumed â€” previous elimination progress preserved'
+    match.announcement = 'Mission resumed — previous elimination progress preserved'
   } else if (choice === 'rejoin') {
     match.phase = 'active'
     match.round += 1
@@ -464,7 +489,7 @@ export function respawnLocalPlayer(choice: 'continue' | 'rejoin' | 'outpost') {
     lootEntities.length=0
     for(const entity of localBombs.keys()) engine.removeEntity(entity)
     localBombs.clear()
-    for(let index=0;index<WORLD_LOOT_SPAWNS.length;index+=1)makeLoot(index)
+    for(let index=0;index<WORLD_LOOT_SPAWNS.length+supplySpawns.length;index+=1)makeLoot(index)
     for(let index=0;index<GAME.pandoraBoxesPerRound;index+=1)makePandoraBox(index+match.round)
   } else {
     match.phase = 'lobby'
@@ -500,16 +525,23 @@ export function takeLocalLoot(id:string){
     if(!loot||loot.lootId!==id)continue
     const transform = Transform.getOrNull(entity)
     if (!loot?.active || !transform || Math.hypot(playerPosition.x-transform.position.x, playerPosition.z-transform.position.z) > 4.5) continue
-    if(Math.abs(playerPosition.y-transform.position.y)>4||crossesWall(playerPosition,transform.position))return
-    if (loot.kind === 'life-credit') player.lifeCredits += loot.amount
+    if(!withinPickupFloor(id,playerPosition,transform.position)||(loot.kind!=='petrol'&&crossesWall(playerPosition,transform.position)))return
+    if(loot.kind==='petrol'){
+      if(player.petrol>=600)return
+      player.petrol=Math.min(600,player.petrol+200)
+    }
+    else if (loot.kind === 'life-credit') player.lifeCredits += loot.amount
     else if (loot.kind === 'materials') player.materials += loot.amount
-    else if (loot.kind === 'ammo-shotgun') player.ammoShotgun += loot.amount
-    else if (loot.kind === 'ammo-pistol') player.ammoPistol += loot.amount
     else if (loot.kind === 'medkit') player.medkits += loot.amount
     else if (loot.kind === 'shield-cell') player.shieldCells += loot.amount
     else if (loot.kind === 'water') player.water += loot.amount
     else if (loot.kind === 'bomb') player.bombs += loot.amount
-    else player.ammoRifle += loot.amount
+    else if(!grantGunLoot(player,loot.kind,loot.amount))return
+    if(loot.kind.startsWith('gun-')){
+      player.weaponsCollected++
+      notify(gunStats(player).name+' equipped',2)
+    }
+    if(loot.kind.startsWith('ammo-'))player.ammoRoundsCollected+=loot.amount
     player.lootCollected += 1
     if(loot.kind.startsWith('ammo-')) { player.weaponsCollected += 1; notify(loot.kind.slice(5).toUpperCase()+' AMMO  +'+loot.amount,2) }
     if(player.lootCollected%25===0) player.legendaryLoot += 1
@@ -524,7 +556,7 @@ function escalateLocalThreat(match:ReturnType<typeof MatchState.getMutable>){
   const waveSize=Math.min(remaining,GAME.missionWaveBase+Math.min(4,Math.floor((match.threatLevel-1)/2)))
   const wave:EnemyVariant[]=['standard-mutant','attack-drone','stalker-mutant','scout-drone','infected-mutant','support-drone']
   for(let index=0;index<waveSize;index+=1)makeBot(botEntities.length,wave[index%wave.length])
-  match.announcement=`Mission complete â€” threat level ${match.threatLevel}. ${waveSize} new hostiles detected.`
+  match.announcement=`Mission complete — threat level ${match.threatLevel}. ${waveSize} new hostiles detected.`
 }
 
 function fireLocalEnemyProjectile(origin:Vector3, target:Vector3, damage:number, toxic:boolean){
@@ -845,7 +877,7 @@ function localSoloSystem(dt: number) {
     clientState.missionTerminalSelected=clientState.missionAcceptedIndex
     if(mission>=GAME.totalMissions){match.threatLevel=1;respawnLocalPlayer('rejoin');return}
     const next=mission+1,plan=deployMissionHostiles(next)
-    player.missionStartedAt=now;match.threatLevel=next;match.announcement=`${plan.gm.name} â€” WAVE ${next} â€¢ MUTANTS ${plan.mutants} â€¢ DRONES ${plan.drones} â€¢ KINGS ${plan.kings}`
+    player.missionStartedAt=now;match.threatLevel=next;match.announcement=`${plan.gm.name} — WAVE ${next} • MUTANTS ${plan.mutants} • DRONES ${plan.drones} • KINGS ${plan.kings}`
   }
   const playerTransform = Transform.getOrNull(engine.PlayerEntity)
   if (!playerTransform) return
@@ -875,4 +907,38 @@ function localSoloSystem(dt: number) {
   worldTick = 0
   const center = Vector3.create(GAME.centerX, playerTransform.position.y, GAME.centerZ)
   // v63: zone/storm is visual/gameplay pressure only; it does not reduce player health.
+}
+
+export function useSoloPetrol(meters:number){
+ if(!playerEntity)return
+ const p=PlayerState.getMutable(playerEntity)
+ p.petrol=Math.max(0,p.petrol-meters)
+}
+
+const carHits=new Map<Entity,number>()
+const propDamage=new Map<number,number>()
+export function soloCrash(index:number,speed:number){
+ const p=plots[index]
+ if(!matchEntity||!p?.hp||isInsideOutpost(p)||wrecks.has(index))return
+ const loss=(propDamage.get(index)??0)+vehicleDamage(speed)
+ if(loss<p.hp){propDamage.set(index,loss);return}
+ propDamage.delete(index)
+ const match=MatchState.getMutable(matchEntity)
+ match.destroyedCity=[match.destroyedCity,index].filter(x=>x!=='').join(',')
+ for(const e of lootEntities){
+  const loot=LootState.getMutableOrNull(e)
+  if(loot?.lootId.startsWith('room-'+index+'-'))loot.active=false
+ }
+}
+export function soloRunOver(id:number,speed:number,start:{x:number,z:number,yaw:number}){
+ const car=plots[id],now=Date.now()
+ if(!playerEntity||isInsideOutpost(car))return
+ const player=PlayerState.getMutable(playerEntity)
+ for(const e of botEntities){
+  const b=BotState.getOrNull(e),p=Transform.getOrNull(e)?.position
+  if(!b?.active||!p||isInsideOutpost(p)||(carHits.get(e)??0)>now||!crossedByCar(start,car,car.y,p))continue
+  carHits.set(e,now+900)
+  const a=car.yaw*Math.PI/180
+  damageSoloBot(e,player,runOverDamage(Math.max(1,vehicleDamage(speed)),b),'torso',false,-now,Vector3.clone(p),Vector3.create(Math.cos(a),0,-Math.sin(a)))
+ }
 }

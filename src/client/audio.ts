@@ -1,3 +1,4 @@
+import type { GunId } from '../shared/arsenal'
 import { AudioSource, Entity, Transform, engine } from '@dcl/sdk/ecs'
 import { Vector3 } from '@dcl/sdk/math'
 import type { WeaponId } from '../shared/config'
@@ -11,7 +12,16 @@ function fx(){while(fxPool.length<16)fxPool.push(make(undefined,A+'rifle-shot.mp
 // Pooled one-shot sources let rapid clicks/automatic fire overlap instead of cutting off the previous gunshot.
 function play(url:string,volume=1){const a=fx();a.audioClipUrl=url;a.volume=volume;a.loop=false;a.currentTime=0;a.playing=true}
 function loop(ref:'ambient'|'music'|'outpost',url:string,playing:boolean,volume:number){let e:Entity;if(ref==='ambient'){ambientEntity=make(ambientEntity,url);e=ambientEntity}else if(ref==='outpost'){outpostMusicEntity=make(outpostMusicEntity,url);e=outpostMusicEntity}else{musicEntity=make(musicEntity,url);e=musicEntity}const a=AudioSource.getMutable(e);if(a.audioClipUrl!==url)a.audioClipUrl=url;a.loop=true;a.volume=volume;if(a.playing!==playing){a.currentTime=0;a.playing=playing}}
-export function playShotSound(w:WeaponId){play(A+(w==='scattergun'?'shotgun-shot.mp3':w==='rail-pistol'?'pistol-shot.mp3':'rifle-shot.mp3'),.9)}
+const shotGain={viper:.69,spectre:1,nova:.89,talon:.96,arc:.78} as const
+export function playShotSound(w:GunId){
+ if(w==='empty')return
+ if(w==='scattergun'||w==='rail-pistol'||w==='pulse-rifle'){
+   play(A+(w==='scattergun'?'shotgun-shot.mp3':w==='rail-pistol'?'pistol-shot.mp3':'rifle-shot.mp3'),.9)
+   return
+ }
+ play(A+w+'-shot.mp3',shotGain[w])
+}
+export function playImpactSound(metal:boolean){play(A+(metal?'metal-hit.mp3':'mutant-hit.mp3'),.52)}
 export function playReloadSound(w:WeaponId){play(A+(w==='scattergun'?'shotgun-reload.mp3':w==='rail-pistol'?'pistol-reload.mp3':'rifle-reload.mp3'),.88)}
 export function playBombExplosionSound(){play(A+'bomb-explosion.mp3',1)}
 export function playEnemyBigExplosionSound(){play(A+'enemy-big-explosion.mp3',.5)}

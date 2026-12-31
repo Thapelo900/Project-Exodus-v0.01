@@ -1,5 +1,9 @@
 import { engine, Schemas } from '@dcl/sdk/ecs'
 
+export const TaxiState = engine.defineComponent('exodus::taxi', {
+  id:Schemas.Int,driver:Schemas.String,x:Schemas.Float,z:Schemas.Float,yaw:Schemas.Float,driving:Schemas.Boolean,opening:Schemas.Boolean,npc:Schemas.Boolean
+})
+
 export const MatchState = engine.defineComponent('exodus::match-state', {
   destroyedCity: Schemas.String,
   phase: Schemas.String,
@@ -33,9 +37,13 @@ export const PlayerState = engine.defineComponent('exodus::player-state', {
   boostId: Schemas.Int,
   jetpack: Schemas.Boolean,
   gas: Schemas.Int,
+  petrol: Schemas.Float,
   researchLevel: Schemas.Int,
   workshopGun: Schemas.String,
   equippedWeapon: Schemas.String,
+  gunRifle: Schemas.String,
+  gunPistol: Schemas.String,
+  gunShotgun: Schemas.String,
   ammoRifle: Schemas.Int,
   ammoShotgun: Schemas.Int,
   ammoPistol: Schemas.Int,
@@ -144,3 +152,4 @@ export function protectAuthoritativeState() {
   LootState.validateBeforeChange((value) => value.senderAddress === SERVER_ID)
   BombState.validateBeforeChange((value) => value.senderAddress === SERVER_ID)
 }
+

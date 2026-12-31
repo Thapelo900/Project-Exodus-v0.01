@@ -79,6 +79,24 @@ async function boot(server,preview=true){
   const kits=pickups('build-kit')
   check(kits.length>=7,'enough kits on map')
   const collect=([id,e])=>{pose.position={...Transform2.get(e).position};collectNearbyLoot(address,id)}
+  const snapshot={...p}
+  check(pickups('petrol').length===14,'vehicle fuel caches')
+  collect(pickups('petrol')[0])
+  check(p.petrol===560,'picked up 200m vehicle fuel')
+  for(const name of ['viper','spectre','nova','talon','arc','rail-pistol','scattergun','pulse-rifle']){
+   const ammo=({'pulse-rifle':'rifle','rail-pistol':'pistol','scattergun':'shotgun'})[name]||name
+   const outdoor=([id])=>id.startsWith('room--1-')
+   const weapon=pickups('gun-'+name).find(outdoor),reserve=pickups('ammo-'+ammo).find(outdoor)
+   check(weapon&&reserve,'distributed drops '+name)
+   Object.assign(p,snapshot,{equippedWeapon:'pulse-rifle',gunRifle:'empty',gunPistol:'empty',gunShotgun:'empty',magazineRifle:0,magazinePistol:0,magazineShotgun:0,ammoRifle:0,ammoPistol:0,ammoShotgun:0})
+   collect(weapon)
+   check(p.gunRifle===name && p.magazineRifle>0,'equip '+name)
+   collect(reserve)
+   check(p.ammoRifle>0,'reserve '+name)
+  }
+  await savePlayer(address)
+  check(previewSaves.get(address).loadout.gunRifle==='pulse-rifle','equipped gun saved')
+  console.log('Fresh inventory, eight distributed gun pickups, matching ammo, saved weapon and vehicle fuel passed')
   const oldWall=crossesWall
   crossesWall=()=>false
   const key=missionKey(address)
@@ -257,11 +275,25 @@ async function boot(server,preview=true){
   openSave=async()=>{throw Error('Cloud unavailable')}
   queueSave=()=>{throw Error('Unexpected cloud write')}
   const id=await loadPlayer(wallet,'Preview')
+  const fresh=PlayerState.getMutable(id)
+  if(fresh.gunRifle!=='pulse-rifle'||fresh.gunShotgun!=='scattergun'||fresh.gunPistol!=='rail-pistol'||fresh.magazineRifle!==30||fresh.magazinePistol!==12||fresh.magazineShotgun!==8||fresh.ammoPistol||fresh.ammoShotgun||
+     fresh.bombs||fresh.medkits||fresh.water||fresh.shieldCells||fresh.ammoRifle||fresh.materials)throw Error('Unexpected starting equipment')
   PlayerState.getMutable(id).materials=77
   PlayerState.getMutable(id).buildStock=3
   partsByPlayer.set(wallet,{'87':['42']})
   await savePlayer(wallet)
+  const testSave=previewSaves.get(wallet).loadout
+  testSave.magazineRifle=2
+  const resumed=await loadPlayer(wallet,'Preview')
+  if(PlayerState.get(resumed).magazineRifle!==2)throw Error('Free ammo repeated')
+  console.log('Three starter magazines, no refill on rejoin passed')
+  delete testSave.inventoryVersion
+  Object.assign(testSave,{gunRifle:'viper',magazineRifle:12,medkits:3})
   const next=await loadPlayer(wallet,'Preview')
+  if(PlayerState.get(next).gunRifle!=='empty'||PlayerState.get(next).medkits)throw Error('test gear carried over')
+  await savePlayer(wallet)
+  const migrated=previewSaves.get(wallet).loadout
+  if(migrated.inventoryVersion!==2||migrated.previousInventory?.gunRifle!=='viper'||migrated.previousInventory.medkits!==3)throw Error('legacy items not archived')
   if(PlayerState.get(next).buildStock!==3||partsByPlayer.get(wallet)['87'][0]!=='42')throw Error('rejoin lost materials')
   this.previewPlayer=next
   return PlayerState.get(next).materials
@@ -354,7 +386,7 @@ async function boot(server,preview=true){
   const original=inputSystem.isTriggered
   try{inputSystem.isTriggered=k=>k===InputAction['IA_ACTION_'+(n+2)];return quickKey()}
   finally{inputSystem.isTriggered=original}
- },quickbar,updateMenuFeedback,storyPage,s:clientState,hud,lobby,elimination,requestRespawn,sent,result:capture,
+ },taxiHUD,deathView,cabControls,shot,quickbar,updateMenuFeedback,storyPage,s:clientState,hud,lobby,elimination,requestRespawn,sent,result:capture,
  tick:()=>clientInputSystem(.016),connect:()=>{match={heartbeat:Date.now(),round:1,phase:'active',announcement:''}},
  player:p=>{player=p},finishIntroCinematic}
  }`)
@@ -375,6 +407,26 @@ async function run(){
  c.visuals()
  s.welcomeOpen=false;s.isMobile=mobile
  const buttons=node=>!node?.props?[]:[...(node.props.onMouseDown?[node.props]:[]),...[node.props.children].flat(3).flatMap(buttons)]
+ const labels=node=>!node?.props?[]:[node.props,...[node.props.children].flat(3).flatMap(labels)]
+ const values=node=>labels(node).map(p=>p.value)
+ Object.assign(c.cabControls,{name:'Taxi',phase:'drive',speed:32,fuel:214})
+ const dash=c.taxiHUD()
+ assert(values(dash).includes('214 m')&&values(dash).includes('32 KM/H'))
+ assert.equal(buttons(dash).length,mobile?5:1)
+ if(mobile){
+   const gas=buttons(dash).find(p=>p.onMouseUp&&values({props:p}).includes('GAS'))
+   gas.onMouseDown();assert.equal(c.cabControls.throttle,1)
+   gas.onMouseUp();assert.equal(c.cabControls.throttle,0)
+ }
+ c.cabControls.fuel=0
+ assert(values(c.taxiHUD()).includes('REFUEL'))
+ c.cabControls.phase=''
+ Object.assign(c.shot,{source:'King Mutant',hint:'Move sideways',active:true,progress:.5})
+ const replay=c.deathView()
+ assert(values(replay).includes('KING MUTANT')&&values(replay).includes('Move sideways'))
+ buttons(replay).find(p=>p.value==='SKIP DEATH CAM').onMouseDown()
+ assert(!c.shot.active)
+ console.log(mobile?'Mobile':'Desktop','vehicle and death HUD passed')
  const modes=()=>buttons(c.lobby())
  const marker=p=>[p.children].flat().filter(Boolean)[0]?.props
  const layers=p=>[marker(p)?.children].flat(4).filter(Boolean).map(n=>n.props)

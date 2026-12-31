@@ -3,6 +3,11 @@ import { Quaternion,Vector3 } from '@dcl/sdk/math'
 import { MatchState } from '../shared/schemas'
 import { city } from '../shared/metroLayout'
 import { demolished } from '../shared/metro'
+import { setupArenaVenue } from './arenaVenue'
+import { interiorFor } from '../shared/metroInteriors'
+import { vehicleName } from '../shared/taxi'
+import { setupTaxiDrive, registerTaxi } from './taxiDrive'
+import { addBuildingFires } from './buildingFires'
 import { fracture } from './bombVisuals'
 
 const models=new Map<number,Entity>()
@@ -21,12 +26,19 @@ function place(i:number){
  const s=plant?p.scale:1
  const solid=p.hp>0||flag||plant||p.kind==='Pier'||p.kind==='Range'
  const highrise=['Mall','Offices','Hospital','Habitat','Spire','Foundry'].includes(p.kind)
- const yScale=tower?p.h/(highrise?30:10):p.kind==='Range'?p.h/10:s
+ const interior=interiorFor(p)
+ const yScale=interior ? interior.yScale : tower?p.h/(highrise?30:10):p.kind==='Range'?p.h/10:s
  const width=p.kind==='Range'?1.6:s
  Transform.create(e,{position:Vector3.create(p.x,p.y,p.z),rotation:Quaternion.fromEulerDegrees(0,p.yaw,0),
   scale:Vector3.create(width,yScale,width)})
  const mask=solid&&!plant&&!flag?ColliderLayer.CL_PHYSICS|ColliderLayer.CL_POINTER:0
- GltfContainer.create(e,{src:'assets/Models/Metro/'+p.kind+'.glb',visibleMeshesCollisionMask:mask,invisibleMeshesCollisionMask:0})
+ GltfContainer.create(e,{
+  src:interior?.src ?? ('assets/Models/Metro/'+(p.kind==='Taxi'?vehicleName(i):p.kind)+'.glb'),
+  visibleMeshesCollisionMask:interior ? 0 : mask,
+  invisibleMeshesCollisionMask:interior ? mask : 0
+ })
+ if(p.kind==='Taxi')registerTaxi(i,e)
+ if(interior && p.kind!=='Kiosk')addBuildingFires(e,i,interior.floors,yScale)
  if(plant||flag){
   Animator.create(e,{states:[{clip:p.kind+'Action',playing:true,loop:true,speed:(flag?1.25:.58)+(i%9)*.055}]})
   const trunk=engine.addEntity()
@@ -35,6 +47,8 @@ function place(i:number){
  }
 }
 export function setupMetro(){
+ setupTaxiDrive()
+ setupArenaVenue()
  const house=engine.addEntity(),roads=engine.addEntity()
  Transform.create(house,{position:Vector3.create(96,.1,112)})
  GltfContainer.create(house,{src:'assets/Models/Metro/TeleportHouse.glb',visibleMeshesCollisionMask:0,invisibleMeshesCollisionMask:0})

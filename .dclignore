@@ -279,3 +279,26 @@ design/FPS/
 /Images/ui/exodus-steel.png
 /Images/ui/exodus-guide-badge-hologram.png
 /Images/ui/exodus-guide-mission-hologram.png
+# Editor and agent files, never part of the deployed scene
+assets/terrain/src
+
+# Replaced by furnished Metro/Interiors variants
+/assets/Models/Metro/BeachBar.glb
+/assets/Models/Metro/Camp.glb
+/assets/Models/Metro/Habitat.glb
+/assets/Models/Metro/Hospital.glb
+/assets/Models/Metro/Kiosk.glb
+/assets/Models/Metro/Mall.glb
+/assets/Models/Metro/Offices.glb
+/assets/Models/Metro/Refinery.glb
+/assets/Models/Metro/Ruin.glb
+/assets/Models/Metro/Spire.glb
+/assets/Models/Metro/Warehouse.glb
+/assets/Models/Metro/Watchtower.glb
+
+# Superseded by the FPS-matched pickup meshes
+/assets/Models/AvatarRifle_v132.glb
+/assets/Models/AvatarPistol_v132.glb
+/assets/Models/AvatarShotgun_v132.glb
+
+/assets/Models/Metro/Interceptor.glb
