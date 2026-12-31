@@ -15,19 +15,28 @@ export function setupTaxiServer(save:(address:string)=>void=()=>{},hit:(id:numbe
    if(p.playerId.toLowerCase()===address)return PlayerState.getMutable(e)
   }
  }
+ const seats=['front','rearLeft','rearRight'] as const
+ const riders=new Map<string,{id:number,seat:typeof seats[number],expires:number}>()
+ function releaseSeat(address:string){
+  const rider=riders.get(address)
+  if(!rider)return
+  TaxiState.getMutable(cars.get(rider.id)!)[rider.seat]=''
+  riders.delete(address)
+ }
  const cars=new Map<number,Entity>()
  const leases=new Map<string,{id:number,expires:number,last:number,travel:number,speed:number,impactAt:number}>()
  for(const [id,pose] of parking){
   const e=engine.addEntity()
   cars.set(id,e)
   if(routes.has(id))traffic.set(id,6)
-  TaxiState.create(e,{...pose,id,driver:'',driving:false,opening:false,npc:routes.has(id)})
+  TaxiState.create(e,{...pose,id,driver:'',front:'',rearLeft:'',rearRight:'',driving:false,opening:false,npc:routes.has(id)})
   syncEntity(e,[TaxiState.componentId])
  }
  function drop(address:string){
   const lease=leases.get(address)
   if(!lease)return
   const state=TaxiState.getMutable(cars.get(lease.id)!)
+  for(const seat of seats)if(state[seat])releaseSeat(state[seat])
   state.driver='';state.driving=false;state.opening=false
   if(!state.npc)save(address)
   leases.delete(address)
@@ -48,11 +57,25 @@ export function setupTaxiServer(save:(address:string)=>void=()=>{},hit:(id:numbe
   const state=TaxiState.get(e),now=Date.now()
   if(msg.action==='leave'){
    if(state.driver===address)drop(address)
+   else if(riders.get(address)?.id===msg.id)releaseSeat(address)
    return
   }
   const p=feet(address)
   if(!p||demolished.has(msg.id))return
   const delta=Math.hypot(p.x-state.x,p.z-state.z)
+  if(msg.action==='ride'){
+   if(!state.driving||!state.driver||leases.has(address)||riders.has(address)||delta>9||Math.abs(p.y-city[msg.id].y)>2.1)return
+   const seat=seats.find(k=>!state[k])
+   if(!seat)return
+   riders.set(address,{id:msg.id,seat,expires:now+8000})
+   TaxiState.getMutable(e)[seat]=address
+   return
+  }
+  const rider=riders.get(address)
+  if(rider){
+   if(msg.action==='seated'&&rider.id===msg.id&&delta<9)rider.expires=now+4500
+   return
+  }
   if(msg.action==='claim'){
    if(state.driver||leases.has(address)||delta>10||Math.abs(p.y-city[msg.id].y)>2.1)return
    if((tank(address)?.petrol??0)<=0)return
@@ -125,6 +148,9 @@ export function setupTaxiServer(save:(address:string)=>void=()=>{},hit:(id:numbe
   elapsed+=dt
   if(elapsed<.35)return
   elapsed=0
+  for(const [address,rider] of riders){
+   if(!feet(address)||Date.now()>rider.expires)releaseSeat(address)
+  }
   for(const [address,lease] of leases){
    const p=feet(address)
    if(!p||Date.now()>lease.expires||demolished.has(lease.id))drop(address)

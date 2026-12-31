@@ -47,7 +47,11 @@ async function test(label,crash=false){
  }
  const room={send:async(_,m)=>{
    if(m.action==='claim')state.driver='driver'
-   if(m.action==='leave')state.driver=''
+   if(m.action==='ride')state.rearRight='driver'
+   if(m.action==='leave'){
+     if(state.rearRight==='driver')state.rearRight=''
+     else state.driver=''
+   }
    if(m.action==='move'){
      state.npc=false
      assert(Math.hypot(m.x-feet.get(1).position.x,m.z-feet.get(1).position.z)<=6)
@@ -94,6 +98,26 @@ async function test(label,crash=false){
    assert(Math.abs(city[0].yaw)<1)
    state.driving=false;state.x=20;state.yaw=0
    await frame()
+ }
+ if(label==='Passenger'){
+   state.driver='owner';state.driving=true
+   await frame();click()
+   for(let i=0;i<12;i++)await frame()
+   assert(taxi.cabControls.passenger)
+   assert.equal(taxi.cabControls.phase,'drive')
+   taxi.cabControls.throttle=1
+   for(let i=0;i<50;i++){state.x+=.14;await frame()}
+   assert(city[0].x>26)
+   assert.equal(moves,0)
+   if(crash){state.driver='';state.driving=false;state.rearRight=''}
+   else taxi.exitTaxi()
+   for(let i=0;i<20;i++)await frame()
+   assert(!taxi.taxiActive())
+   assert(!InputModifier.has(1))
+   assert.equal(state.driver,crash?'':'owner')
+   assert(!state.rearRight)
+   console.log('Passenger tracking, no steering and exit passed',crash?'driver left':'independent')
+   return
  }
  if(crash&&!localSolo)state.npc=true
  click()
@@ -186,7 +210,7 @@ async function test(label,crash=false){
  console.log(label,crash?'crash and Outpost exit passed':'combat exit passed',{recoveries,cameraResets,moves})
 }
 async function run(){
- for(const label of ['Solo','Co-op','PvP']){
+ for(const label of ['Solo','Co-op','PvP','Passenger']){
   await test(label)
   await test(label,true)
  }

@@ -1,7 +1,7 @@
 import { engine, Schemas } from '@dcl/sdk/ecs'
 
 export const TaxiState = engine.defineComponent('exodus::taxi', {
-  id:Schemas.Int,driver:Schemas.String,x:Schemas.Float,z:Schemas.Float,yaw:Schemas.Float,driving:Schemas.Boolean,opening:Schemas.Boolean,npc:Schemas.Boolean
+  id:Schemas.Int,driver:Schemas.String,front:Schemas.String,rearLeft:Schemas.String,rearRight:Schemas.String,x:Schemas.Float,z:Schemas.Float,yaw:Schemas.Float,driving:Schemas.Boolean,opening:Schemas.Boolean,npc:Schemas.Boolean
 })
 
 export const MatchState = engine.defineComponent('exodus::match-state', {

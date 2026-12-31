@@ -420,7 +420,12 @@ async function run(){
  }
  c.cabControls.fuel=0
  assert(values(c.taxiHUD()).includes('REFUEL'))
- c.cabControls.phase=''
+ Object.assign(c.cabControls,{passenger:true,count:4})
+ const riderHud=c.taxiHUD()
+ assert(values(riderHud).includes('PASSENGER   4/4'))
+ assert.equal(buttons(riderHud).length,1)
+ assert(!values(riderHud).includes('GAS'))
+ Object.assign(c.cabControls,{passenger:false,count:1,phase:''})
  Object.assign(c.shot,{source:'King Mutant',hint:'Move sideways',active:true,progress:.5})
  const replay=c.deathView()
  assert(values(replay).includes('KING MUTANT')&&values(replay).includes('Move sideways'))

@@ -101,6 +101,8 @@ Walk over a gun to fill an empty slot or replace a weapon with **zero loaded and
 
 ### Feedback and enemies
 
+In Co-op, each accepted shot broadcasts the weapon identity and firing position. Other players in the same match hear that weapon’s shot, louder nearby and quieter across the islands. The shooter hears immediate local feedback once. Offline solo does not play network shots.
+
 The world model follows the right hand. The FPS view uses separate animated hands, recoil, muzzle flash, ejected cases, weapon audio and projectile effects. Quickbar and ammo panels use corresponding gun artwork. Impacts show where the shot landed. Enemy health bars follow damage and clear on death.
 
 - **Mutants** pursue, climb low obstacles and attack at close range. Use cover and sidestep the wind-up.
@@ -117,6 +119,7 @@ The [supply layout](../src/shared/roomLoot.ts) combines indoor caches, outdoor d
 
 Select a parked or traffic vehicle. The avatar walks to the driver’s door. During an NPC takeover the door opens before the driver steps out. The player boards and the door closes. Taxi, Rover and Courier traffic use the same controls.
 
+- **Four seats per vehicle.** The first player to claim the car drives. Once the driver is seated, up to three more players can click the vehicle to ride. Passengers can orbit the camera and exit independently. Only the driver controls movement and spends petrol. A full car rejects further boarding. If the driver leaves or disconnects, the server releases the passengers.
 - W/S drive and reverse, A/D steer, E exits. Mobile has steering, reverse, gas and exit controls.
 - Petrol is measured in metres of travel. A can adds 200 m up to 600 m. At zero, exit and collect petrol. Jetpack gas is a separate resource.
 - Driving over a ground enemy outside the safe zone is lethal, including to a King Mutant. Elevated enemies outside the vehicle’s hit volume are excluded. Faster collisions can damage eligible structures.

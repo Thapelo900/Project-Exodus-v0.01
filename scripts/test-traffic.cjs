@@ -31,12 +31,13 @@ for(const {a,b} of config.MUTANT_BRIDGES){
 const cars=new Map(),player={playerId:'driver',joined:true,alive:true,petrol:1}
 const identity={},stats={},avatar={position:{x:0,y:1.2,z:0}}
 let now=10000,step,onMessage,saved=0,idx=0
+const team=[player,...['one','two','three','four'].map(playerId=>({playerId,joined:true,alive:true,petrol:0}))]
 const sdk={PlayerIdentityData:identity,engine:{
  addEntity:()=>++idx,addSystem:f=>step=f,
- getEntitiesWith:c=>c===stats?[[100,player]]:[[101,{address:'driver'}]]
+ getEntitiesWith:c=>team.map((p,i)=>[100+i,c===stats?p:{address:p.playerId}])
 },Transform:{getOrNull:()=>avatar}}
 const deps={'@dcl/sdk/ecs':sdk,'@dcl/sdk/network':{syncEntity(){}},
- '../shared/schemas':{PlayerState:Object.assign(stats,{getMutable:()=>player}),
+ '../shared/schemas':{PlayerState:Object.assign(stats,{getMutable:e=>team[e-100]}),
  TaxiState:{create:(e,s)=>cars.set(e,s),get:e=>cars.get(e),getMutable:e=>cars.get(e)}},
  '../shared/messages':{room:{onMessage:(k,fn)=>onMessage=fn}},
  '../shared/taxi':t,'../shared/metro':load('./metro'),'../shared/metroLayout':{city}}
@@ -59,6 +60,20 @@ assert.equal(car.x,stopped)
 now+=200
 send('move')
 assert(!car.npc&&car.driving)
+const seats=()=>[car.front,car.rearLeft,car.rearRight]
+for(const id of ['one','one','two','three','four'])send('ride',car.x,id)
+assert.deepEqual(seats(),['one','two','three'])
+send('move',car.x+1,'one')
+send('claim',car.x,'two')
+assert.equal(car.driver,'driver')
+assert.equal(car.x,stopped)
+send('leave',car.x,'two')
+send('ride',car.x,'four')
+assert.deepEqual(seats(),['one','four','three'])
+team[3].alive=false;step(.4)
+assert.deepEqual(seats(),['one','four',''])
+assert(team.slice(1).every(p=>p.petrol===0))
+console.log('Four-seat cap, independent exits, seat reuse, driver authority and passenger death passed')
 send('move',car.x+1,'stranger')
 assert.equal(car.x,stopped)
 now+=200
@@ -66,6 +81,7 @@ send('move',car.x+1)
 assert.equal(player.petrol,0)
 assert(saved)
 send('leave')
+assert.deepEqual(seats(),['','',''])
 send('claim')
 assert.equal(car.driver,'')
 player.petrol=200
@@ -110,3 +126,12 @@ assert(!t.crossedByCar(from,to,1,{x:3,y:5,z:0}))
 assert.equal(t.runOverDamage(t.vehicleDamage(4),{hp:125,variant:'mutant'}),125)
 assert.equal(t.runOverDamage(t.vehicleDamage(3),{hp:125,variant:'mutant'}),0)
 assert.equal(t.runOverDamage(80,{hp:500,variant:'king-mutant'}),500)
+
+avatar.position.x=car.x;avatar.position.z=car.z
+send('ride',car.x,'one')
+assert.equal(car.front,'one')
+now+=11000
+step(.5)
+assert.equal(car.driver,'')
+assert.deepEqual(seats(),['','',''])
+console.log('Driver timeout releases all seats')

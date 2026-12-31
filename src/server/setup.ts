@@ -1035,7 +1035,7 @@ function handleFire(address: string, directionX: number, directionY: number, dir
   state.badgeGearUsedMask |= base==='pulse-rifle'?BADGE_GEAR.rifle:base==='rail-pistol'?BADGE_GEAR.pistol:BADGE_GEAR.shotgun
   const id=++shotSequence
   rounds.set(id,{owner:address,position:origin,direction,weapon:base,profile:weapon,range:Math.max(90,weapon.range),travel:0,damage:(weapon.damage+(state.workshopGun===weapon.id?5:0))*(1+channels)})
-  void room.send('weaponFired',{sequence,id,playerId:address,weapon:base,origin,direction})
+  void room.send('weaponFired',{sequence,id,playerId:address,weapon:base,gun:weapon.gunId,origin,direction})
   sendResult(address,'fire',true,'Shot fired')
 }
 

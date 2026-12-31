@@ -5,6 +5,7 @@ import { hitZone, wallDistance } from '../shared/ballistics'
 import { cityRay } from '../shared/metro'
 import { isInsideOutpost } from '../shared/config'
 import { SkyboxTime } from '@dcl/sdk/ecs'
+import { hearTeamShot } from './audio'
 import { enteringVehicle, hasVehicleCamera, taxiActive, taxiConsumesClick, cancelTaxi } from './taxiDrive'
 import { skipDeathCam, updateDeathCam } from './deathCam'
 import { windAmbience } from './audio'
@@ -598,6 +599,7 @@ export function setupClient() {
   })
   room.onMessage('weaponFired', (data) => {
     const local=getPlayer()?.userId.toLowerCase()
+    if(local&&clientState.joined&&!clientState.localSolo&&getMatchState()?.mode==='coop-bots')hearTeamShot(data,local)
     tracer(data,data.playerId.toLowerCase()===local)
     // v200: local player already predicted the presentation at mouse-down; do not replay
     // it when the authoritative network echo arrives. Remote players still receive the event.

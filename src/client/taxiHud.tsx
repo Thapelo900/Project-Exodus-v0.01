@@ -19,7 +19,7 @@ function gauge(label:string,value:string,ratio:number,width:number,low=false){
  </UiEntity>
 }
 export function taxiHUD(){
- const driving=cabControls.phase==='drive',mobile=clientState.isMobile
+ const driving=cabControls.phase==='drive',passenger=cabControls.passenger,mobile=clientState.isMobile
  const w=hudWidth(mobile?460:680),compact=mobile||w<560
  const inner=w*.85,exitW=compact?Math.min(92,inner*.31):116
  const gaugeW=(inner-exitW-(compact?0:162)-12)/2
@@ -28,16 +28,17 @@ export function taxiHUD(){
  return <UiEntity uiTransform={{positionType:'absolute',position:{bottom:mobile?12:32},width:'100%',alignItems:'center',flexDirection:'column',pointerFilter:'none'}}>
   <UiEntity uiBackground={steel} uiTransform={{width:w,height:driving?104:82,alignItems:'center',justifyContent:'center'}}>
    <UiEntity uiTransform={{width:inner,alignItems:'center',justifyContent:'space-between',flexDirection:'row'}}>
-    {driving?gauge(name,cabControls.speed+' KM/H',cabControls.speed/43.2,gaugeW):caption(((compact?'':name+'   /   ')+(status[cabControls.phase]||'VEHICLE')),inner-exitW,42,16,silver)}
-    {driving&&gauge(fuel?'FUEL RANGE':'FUEL EMPTY',fuel?fuel+' m':'REFUEL',fuel/600,gaugeW,fuel<60)}
-    {driving&&!compact&&<UiEntity uiTransform={{width:154,height:56,flexDirection:'column',alignItems:'center',borderWidth:{left:1,right:0,top:0,bottom:0},borderColor:track}}>
+    {driving&&passenger&&caption('PASSENGER   '+cabControls.count+'/4',inner-exitW,48,compact?13:18,gold)}
+    {!passenger&&(driving?gauge(name+'  '+cabControls.count+'/4',cabControls.speed+' KM/H',cabControls.speed/43.2,gaugeW):caption(((compact?'':name+'   /   ')+(status[cabControls.phase]||'VEHICLE')),inner-exitW,42,16,silver))}
+    {driving&&!passenger&&gauge(fuel?'FUEL RANGE':'FUEL EMPTY',fuel?fuel+' m':'REFUEL',fuel/600,gaugeW,fuel<60)}
+    {driving&&!passenger&&!compact&&<UiEntity uiTransform={{width:154,height:56,flexDirection:'column',alignItems:'center',borderWidth:{left:1,right:0,top:0,bottom:0},borderColor:track}}>
      {caption('W / S    DRIVE',150,28,15,silver)}
      {caption('A / D    STEER',150,28,15,silver)}
     </UiEntity>}
     {steelAction(driving?(mobile?'EXIT':'E   EXIT'):'CANCEL',exitW,50,exitTaxi)}
    </UiEntity>
   </UiEntity>
-  {driving&&mobile&&<UiEntity uiTransform={{width:w,height:58,flexDirection:'row',justifyContent:'space-between',alignItems:'center'}}>
+  {driving&&!passenger&&mobile&&<UiEntity uiTransform={{width:w,height:58,flexDirection:'row',justifyContent:'space-between',alignItems:'center'}}>
    {pedal('LEFT','steer',-1,w*.24)}{pedal('RIGHT','steer',1,w*.24)}
    {pedal('REV','throttle',-1,w*.24)}{pedal('GAS','throttle',1,w*.24)}
   </UiEntity>}

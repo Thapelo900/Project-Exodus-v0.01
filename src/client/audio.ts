@@ -1,7 +1,7 @@
-import type { GunId } from '../shared/arsenal'
+import { newGuns, type GunId } from '../shared/arsenal'
 import { AudioSource, Entity, Transform, engine } from '@dcl/sdk/ecs'
 import { Vector3 } from '@dcl/sdk/math'
-import type { WeaponId } from '../shared/config'
+import { isWeaponId, type WeaponId } from '../shared/config'
 
 const A='assets/Audio/User/'
 let ambientEntity:Entity|undefined, musicEntity:Entity|undefined, outpostMusicEntity:Entity|undefined, storyMusicEntity:Entity|undefined, mutantAlertEntity:Entity|undefined
@@ -13,13 +13,28 @@ function fx(){while(fxPool.length<16)fxPool.push(make(undefined,A+'rifle-shot.mp
 function play(url:string,volume=1){const a=fx();a.audioClipUrl=url;a.volume=volume;a.loop=false;a.currentTime=0;a.playing=true}
 function loop(ref:'ambient'|'music'|'outpost',url:string,playing:boolean,volume:number){let e:Entity;if(ref==='ambient'){ambientEntity=make(ambientEntity,url);e=ambientEntity}else if(ref==='outpost'){outpostMusicEntity=make(outpostMusicEntity,url);e=outpostMusicEntity}else{musicEntity=make(musicEntity,url);e=musicEntity}const a=AudioSource.getMutable(e);if(a.audioClipUrl!==url)a.audioClipUrl=url;a.loop=true;a.volume=volume;if(a.playing!==playing){a.currentTime=0;a.playing=playing}}
 const shotGain={viper:.69,spectre:1,nova:.89,talon:.96,arc:.78} as const
-export function playShotSound(w:GunId){
+// Use a listener-relative one-shot so distant team fire remains audible across islands.
+const heard=new Map<string,number>()
+export function hearTeamShot(data:{id:number,playerId:string,gun:string,weapon:string,origin:Vector3},local:string){
+ const who=data.playerId.toLowerCase()
+ if(!local||who===local.toLowerCase())return
+ const key=who+'/'+data.id,now=Date.now()
+ if(now-(heard.get(key)??-Infinity)<5000)return
+ const gun=isWeaponId(data.gun)||Object.prototype.hasOwnProperty.call(newGuns,data.gun)?data.gun:data.weapon
+ if(!isWeaponId(gun)&&!Object.prototype.hasOwnProperty.call(newGuns,gun))return
+ heard.set(key,now)
+ if(heard.size>256)heard.delete(heard.keys().next().value!)
+ const listener=Transform.getOrNull(engine.PlayerEntity)?.position
+ const distance=listener?Vector3.distance(listener,data.origin):0
+ playShotSound(gun as GunId,.25+.65/(1+distance/32))
+}
+export function playShotSound(w:GunId,gain=1){
  if(w==='empty')return
  if(w==='scattergun'||w==='rail-pistol'||w==='pulse-rifle'){
-   play(A+(w==='scattergun'?'shotgun-shot.mp3':w==='rail-pistol'?'pistol-shot.mp3':'rifle-shot.mp3'),.9)
+   play(A+(w==='scattergun'?'shotgun-shot.mp3':w==='rail-pistol'?'pistol-shot.mp3':'rifle-shot.mp3'),.9*gain)
    return
  }
- play(A+w+'-shot.mp3',shotGain[w])
+ play(A+w+'-shot.mp3',shotGain[w]*gain)
 }
 export function playImpactSound(metal:boolean){play(A+(metal?'metal-hit.mp3':'mutant-hit.mp3'),.52)}
 export function playReloadSound(w:WeaponId){play(A+(w==='scattergun'?'shotgun-reload.mp3':w==='rail-pistol'?'pistol-reload.mp3':'rifle-reload.mp3'),.88)}

@@ -199,7 +199,7 @@ export function setupAvatarWeapons(){
     const drivers=new Set<string>()
     if(taxiActive()&&localAddress)drivers.add(localAddress)
     for(const [,vehicle] of engine.getEntitiesWith(TaxiState)){
-      if(vehicle.driver)drivers.add(vehicle.driver.toLowerCase())
+      for(const occupant of [vehicle.driver,vehicle.front,vehicle.rearLeft,vehicle.rearRight])if(occupant)drivers.add(occupant.toLowerCase())
     }
     const equipped=new Set<string>()
     for(const [,p] of engine.getEntitiesWith(PlayerState)){
