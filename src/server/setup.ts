@@ -1,3 +1,6 @@
+import { deploymentQuery } from '../shared/deployment'
+import { Deployment } from '../shared/schemas'
+import { isMissionUnlocked, firstUnfinishedMission } from '../shared/missionLocks'
 import { welcomeKit, emptyInventory, gunStats, gunId, gunBase, clearDry, dryFire, grantGunLoot } from '../shared/arsenal'
 import { supplySpawns, reservePacks, withinPickupFloor } from '../shared/roomLoot'
 import { crossedByCar,runOverDamage } from '../shared/taxi'
@@ -178,8 +181,31 @@ function sanitizeProgress(value:any):ClientProgress{return {
   missionMemoryFound:Math.max(0,Math.min(100,Math.floor(Number(value?.missionMemoryFound)||0))),
   missionDataRamFound:Math.max(0,Math.min(100,Math.floor(Number(value?.missionDataRamFound)||0)))
 }}
-function progressFromPersisted(p:PersistedLoadout):ClientProgress{return sanitizeProgress(p)}
-function sendProgress(address:string,p:ClientProgress){void room.send('progressLoaded',{payload:JSON.stringify({...p,owner:address})},{to:[address]})}
+function progressFromPersisted(p:PersistedLoadout):ClientProgress{
+  const campaign=sanitizeProgress(p)
+  if(!isMissionUnlocked(campaign.missionAcceptedIndex,campaign.completedGeneratedMissions)){
+    campaign.missionAcceptedIndex=firstUnfinishedMission(campaign.completedGeneratedMissions)
+    campaign.missionMemoryFound=campaign.missionDataRamFound=0
+  }
+  campaign.deploymentWave=campaign.missionAcceptedIndex%GAME.totalMissions+1
+  return campaign
+}
+// The live squad brief may be ahead of a guest's personal campaign. Do not persist
+// that temporary brief as their next solo or hosted deployment.
+function syncJoinedMission(address:string){
+  const restored=clientProgress.get(address)!
+  const running=MatchState.get(matchEntity)
+  let index=restored.missionAcceptedIndex
+  if(running.mode!=='pvp'&&(running.phase==='active'||running.phase==='countdown')){
+    const teammate=[...players].find(([other,e])=>other!==address&&PlayerState.getOrNull(e)?.joined)
+    if(teammate)index=activeGeneratedMissionByPlayer.get(teammate[0])??index
+  }
+  activeGeneratedMissionByPlayer.set(address,index)
+}
+function sendProgress(address:string,p:ClientProgress){
+  const missionAcceptedIndex=activeGeneratedMissionByPlayer.get(address)??p.missionAcceptedIndex
+  void room.send('progressLoaded',{payload:JSON.stringify({...p,missionAcceptedIndex,owner:address})},{to:[address]})
+}
 
 const partsByPlayer=new Map<string,Record<string,string[]>>()
 const boostReady=new Map<string,number>()
@@ -194,20 +220,6 @@ function syncParts(address:string){
  p.missionParts=ids.length
  p.claimedParts=ids.join(',')
 }
-const players = new Map<string, Entity>()
-const bots = new Map<string, Entity>()
-const enemyParts = new Map<string, Entity[]>()
-const enemyEyes = new Map<string, Entity>()
-const projectiles = new Map<Entity, { targetId: string; velocity: Vector3; damage: number; expiresAt: number; shooter:string; origin:Vector3; toxic:boolean }>()
-const impactFx = new Map<Entity,{expiresAt:number;toxic:boolean;damage:number;lastTick:number}>()
-const playerNoise = new Map<string, { x: number; z: number; radius: number; until: number }>()
-const backupCalls = new Map<string, number>()
-const kingAnimationState = new Map<string,string>()
-const kingAttackFlip = new Map<string,boolean>()
-const kingChargeReadyAt = new Map<string,number>()
-const rushes=new Map<Entity,{aim:Vector3,start:number,target:string}>()
-const followThrough=new Map<Entity,number>()
-const swings=new Map<Entity,{aim:Vector3,at:number,target:string}>()
 function faceGroundEnemyToPlayer(transform:ReturnType<typeof Transform.getMutable>,target:Vector3){
   const toward=Vector3.create(target.x-transform.position.x,0,target.z-transform.position.z)
   if(Vector3.length(toward)>.01)transform.rotation=Quaternion.lookRotation(Vector3.normalize(toward))
@@ -219,27 +231,13 @@ function playKingAnimation(entity:Entity, botId:string, clip:string, force=false
 }
 
 const ZOMBIE_WALK_EMOTE = 'urn:decentraland:matic:collections-v2:0xee3d536845a4750906b3dbc66629f6aed3023f27:5'
- const mutantWalkStates = new Map<string, boolean>()
- const enemyEmoteCounters = new Map<string, number>()
-const builds = new Map<string, Entity>()
-const loot = new Map<string, Entity>()
-const thrownBombs = new Map<string, Entity>()
 const lastShotAt = new Map<string, number>()
-const botLastShotAt = new Map<string, number>()
 
-const lastSurvivalPositions = new Map<string, Vector3>()
 
-let matchEntity: Entity
-let botTick = 0
-let worldTick = 0
 
-let heartbeatTick = 0
-let survivalTick = 0
 let nextBuildId = 1
 let nextEnemyId = 1
 let nextBombId = 1
-let reinforcementsSpawned = 0
-let missionAdvanceAt = 0
 const activeGeneratedMissionByPlayer=new Map<string,number>()
 
 const defaultLoadout: PersistedLoadout = {
@@ -249,6 +247,188 @@ const defaultLoadout: PersistedLoadout = {
   lifeCredits: 0,
   lifetimeKills: 0,
   missionsCompleted: 0, mutantKills:0, droneKills:0, lootCollected:0, explosivesUsed:0, healingDone:0, medkitsUsed:0, watersUsed:0, tradesCompleted:0, soloMissions:0, coopMissions:0, suppliesDelivered:0, outpostDefenses:0, cleanSweeps:0, locationsDiscovered:0, missionTypesMask:0, noHitMissions:0, headshots:0, legendaryLoot:0, weaponsCollected:0, ammoRoundsCollected:0, gearTypesMask:0, badgeGearUsedMask:0, badgePlacesMask:0, explosiveKills:0, speedRuns:0, nightMissions:0, missionDamageTaken:0, missionStartedAt:Date.now()
+}
+
+function freshBattle(){
+  const players = new Map<string, Entity>()
+  const bots = new Map<string, Entity>()
+  const enemyParts = new Map<string, Entity[]>()
+  const enemyEyes = new Map<string, Entity>()
+  const projectiles = new Map<Entity, { targetId: string; velocity: Vector3; damage: number; expiresAt: number; shooter:string; origin:Vector3; toxic:boolean }>()
+  const impactFx = new Map<Entity,{expiresAt:number;toxic:boolean;damage:number;lastTick:number}>()
+  const playerNoise = new Map<string, { x: number; z: number; radius: number; until: number }>()
+  const backupCalls = new Map<string, number>()
+  const kingAnimationState = new Map<string,string>()
+  const kingAttackFlip = new Map<string,boolean>()
+  const kingChargeReadyAt = new Map<string,number>()
+  const rushes=new Map<Entity,{aim:Vector3,start:number,target:string}>()
+  const followThrough=new Map<Entity,number>()
+  const swings=new Map<Entity,{aim:Vector3,at:number,target:string}>()
+  const mutantWalkStates = new Map<string, boolean>()
+  const enemyEmoteCounters = new Map<string, number>()
+  const builds = new Map<string, Entity>()
+  const loot = new Map<string, Entity>()
+  const thrownBombs = new Map<string, Entity>()
+  const botLastShotAt = new Map<string, number>()
+  const lastSurvivalPositions = new Map<string, Vector3>()
+  const lastEyeStyle=new Map<Entity,string>()
+  const damaged=new Map<number,number>()
+  const rounds=new Map<number,{owner:string,position:Vector3,direction:Vector3,weapon:WeaponId,profile:ReturnType<typeof gunStats>,range:number,travel:number,damage:number}>()
+  const mutantWallAvoid = new Map<Entity,{side:number,until:number}>()
+  const probeRefresh=new Map<Entity,number>()
+  const mutantProbes = new Map<Entity,{f:Entity,l:Entity,r:Entity}>()
+  const motion=new EnemyMotion()
+  const fallen=new Map<Entity,number>()
+  const nextDroneVolley=new Map<string,number>()
+  const matchEntity=0 as Entity
+  let botTick = 0
+  let worldTick = 0
+  let heartbeatTick = 0
+  let survivalTick = 0
+  let reinforcementsSpawned = 0
+  let missionAdvanceAt = 0
+  return {ruins:new Set<number>(),players, bots, enemyParts, enemyEyes, projectiles, impactFx, playerNoise, backupCalls, kingAnimationState, kingAttackFlip, kingChargeReadyAt, rushes, followThrough, swings, mutantWalkStates, enemyEmoteCounters, builds, loot, thrownBombs, botLastShotAt, lastSurvivalPositions, lastEyeStyle, damaged, rounds, mutantWallAvoid, probeRefresh, mutantProbes, motion, fallen, nextDroneVolley, matchEntity, botTick, worldTick, heartbeatTick, survivalTick, reinforcementsSpawned, missionAdvanceAt}
+}
+const primary=freshBattle()
+let {players, bots, enemyParts, enemyEyes, projectiles, impactFx, playerNoise, backupCalls, kingAnimationState, kingAttackFlip, kingChargeReadyAt, rushes, followThrough, swings, mutantWalkStates, enemyEmoteCounters, builds, loot, thrownBombs, botLastShotAt, lastSurvivalPositions, lastEyeStyle, damaged, rounds, mutantWallAvoid, probeRefresh, mutantProbes, motion, fallen, nextDroneVolley, matchEntity, botTick, worldTick, heartbeatTick, survivalTick, reinforcementsSpawned, missionAdvanceAt}=primary
+
+// Combat systems run synchronously. Switch all their mutable state together
+// before processing a command or ticking a deployment. Account state and the
+// physical vehicle fleet remain scene-wide, independent of mission lifetime.
+type Battle=ReturnType<typeof freshBattle>
+const battles=new Map<string,Battle>()
+const membership=new Map<string,string>()
+const waiting=new Set<string>()
+const allPlayers=new Map<string,Entity>()
+let current='main', serial=0
+const inBattle=deploymentQuery(()=>current)
+function selectBattle(id:string){
+  if(id===current)return
+  const next=battles.get(id)
+  if(!next)throw Error('Unknown deployment')
+  const old=battles.get(current)!
+  Object.assign(old,{matchEntity, botTick, worldTick, heartbeatTick, survivalTick, reinforcementsSpawned, missionAdvanceAt})
+  old.ruins=new Set(demolished)
+  current=id
+  ;({players, bots, enemyParts, enemyEyes, projectiles, impactFx, playerNoise, backupCalls, kingAnimationState, kingAttackFlip, kingChargeReadyAt, rushes, followThrough, swings, mutantWalkStates, enemyEmoteCounters, builds, loot, thrownBombs, botLastShotAt, lastSurvivalPositions, lastEyeStyle, damaged, rounds, mutantWallAvoid, probeRefresh, mutantProbes, motion, fallen, nextDroneVolley, matchEntity, botTick, worldTick, heartbeatTick, survivalTick, reinforcementsSpawned, missionAdvanceAt}=next)
+  demolished.clear()
+  for(const i of next.ruins)demolished.add(i)
+}
+function createBattle(){
+  const id='run-'+(++serial)
+  battles.set(id,freshBattle())
+  selectBattle(id)
+  createMatchState()
+  battles.get(id)!.matchEntity=matchEntity
+}
+function selectPlayer(address:string){selectBattle(membership.get(address)??'main')}
+function audience(){
+  return [...players].filter(([,e])=>PlayerState.getOrNull(e)?.joined).map(([address])=>address)
+}
+function syncBattle(entity:Entity,components:number[],key?:number){
+  Deployment.create(entity,{id:current})
+  syncEntity(entity,[...components,Deployment.componentId],key)
+}
+function listed(){
+  const rooms:{id:string,host:string,index:number,players:number}[]=[]
+  for(const [id,b] of battles){
+    const match=MatchState.get(b.matchEntity)
+    if(match.mode!=='coop-bots'||!['active','countdown'].includes(match.phase))continue
+    const runners=[...b.players].filter(([,e])=>PlayerState.getOrNull(e)?.joined)
+    if(!runners.length)continue
+    const [host,e]=runners[0]
+    rooms.push({id,host:PlayerState.get(e).displayName,index:activeGeneratedMissionByPlayer.get(host)??0,players:runners.length})
+  }
+  return rooms
+}
+function directory(address:string,confirmed=false,error='',rooms=listed()){
+  const payload=JSON.stringify({current:membership.get(address)??'main',rooms,choosing:waiting.has(address),confirmed,error})
+  void room.send('sessionDirectory',{payload},{to:[address]})
+}
+function refreshSessions(){
+  const rooms=listed()
+  for(const [a,e] of allPlayers)if(PlayerState.getOrNull(e)?.joined)directory(a,false,'',rooms)
+}
+function transfer(address:string,entity:Entity){
+  const previous=membership.get(address)
+  if(previous&&previous!==current){
+    const old=battles.get(previous)
+    old?.players.delete(address)
+    old?.playerNoise.delete(address)
+    old?.lastSurvivalPositions.delete(address)
+  }
+  membership.set(address,current)
+  allPlayers.set(address,entity)
+  players.set(address,entity)
+  Deployment.createOrReplace(entity,{id:current})
+}
+function assignArrival(address:string,mode:GameMode){
+  // A late arrival waits in an empty staging area. This prevents automatic
+  // participation, mission rewards, and resets before they choose a squad.
+  waiting.delete(address)
+  if(mode==='coop-bots'&&listed().length)waiting.add(address)
+  if(mode==='pvp'){
+    for(const [id,b] of battles){
+      const m=MatchState.get(b.matchEntity)
+      if(m.mode==='pvp'&&m.phase!=='lobby'){selectBattle(id);return}
+    }
+  }
+  selectBattle('main')
+  if(joinedPlayerCount()||MatchState.get(matchEntity).phase!=='lobby')createBattle()
+  if(waiting.has(address))MatchState.getMutable(matchEntity).mode='coop-bots'
+}
+function chooseSession(address:string,data:{id:string,index:number,action:string}){
+  const entity=players.get(address),campaign=clientProgress.get(address)
+  const fail=(msg:string)=>directory(address,false,msg)
+  if(!entity||!campaign||loading.has(address))return fail('Connect to Exodus first.')
+  const player=PlayerState.getMutable(entity),pos=getPlayerPosition(address)
+  if(!player.joined||!player.alive||!pos||!isInsideOutpost(pos))return fail('Use the Outpost teleport.')
+  const difficulty=MatchState.get(matchEntity).difficulty
+  if(data.action==='start'){
+    if(!isMissionUnlocked(data.index,campaign.completedGeneratedMissions))return fail('Complete the previous mission first.')
+    if(!waiting.has(address))createBattle()
+    transfer(address,entity)
+    if(campaign.missionAcceptedIndex!==data.index)campaign.missionDataRamFound=campaign.missionMemoryFound=0
+    campaign.missionAcceptedIndex=data.index
+    campaign.deploymentWave=data.index%GAME.totalMissions+1
+    activeGeneratedMissionByPlayer.set(address,data.index)
+    startCountdown('coop-bots',isDifficulty(difficulty)?difficulty:'normal',campaign.deploymentWave)
+  }else if(data.action==='join'){
+    const listing=listed().find(r=>r.id===data.id)
+    if(!listing)return fail('That mission has ended. Choose a different session.')
+    if(data.id!==current){
+      if(listing.players>=GAME.maxPlayers)return fail('This squad is full.')
+      selectBattle(data.id)
+      transfer(address,entity)
+      syncJoinedMission(address)
+      player.missionStartedAt=Date.now()
+      player.missionDamageTaken=0
+    }
+  }else return fail('Unknown mission request.')
+  waiting.delete(address)
+  syncParts(address)
+  sendProgress(address,campaign)
+  void savePlayer(address)
+  directory(address,true)
+  refreshSessions()
+}
+let directoryTimer=0
+function tickBattles(dt:number){
+  for(const [id,b] of battles){
+    selectBattle(id)
+    serverSystem(dt)
+    if(id!=='main'&&!joinedPlayerCount()&&![...b.players.keys()].some(a=>loading.has(a))){
+      removeDynamicEntities()
+      for(const e of impactFx.keys())engine.removeEntity(e)
+      for(const a of players.keys())membership.delete(a)
+      engine.removeEntity(matchEntity)
+      selectBattle('main')
+      battles.delete(id)
+    }
+  }
+  selectBattle('main')
+  directoryTimer+=dt
+  if(directoryTimer>3){directoryTimer=0;refreshSessions()}
 }
 
 function normalizeAddress(value: string) {
@@ -272,7 +452,7 @@ function createMatchState() {
     difficulty: 'normal',
     threatLevel: 0
   })
-  syncEntity(matchEntity, [MatchState.componentId], 100)
+  syncBattle(matchEntity, [MatchState.componentId], current==='main'?100:undefined)
 }
 
 function getAvatar(address: string): Entity | undefined {
@@ -333,7 +513,7 @@ async function legacy(address:string):Promise<Snapshot>{
  const fresh=initial()
  return {schema:1,loadout:{...fresh.loadout,...old,inventoryVersion:old?old.inventoryVersion:fresh.loadout.inventoryVersion,...sanitizeProgress(old)},ops:{...fresh.ops,...ops}}
 }
-async function loadPlayer(address:string,displayName:string){
+async function loadPlayer(address:string,displayName:string,mode:GameMode='solo-bots'){
   const avatar=getAvatar(address)
   const id=avatar!==undefined?PlayerIdentityData.getOrNull(avatar):undefined
   if(!id||normalizeAddress(id.address)!==address)throw Error('Missing server identity')
@@ -363,7 +543,9 @@ async function loadPlayer(address:string,displayName:string){
   opsRecords.set(address,snapshot.ops)
   cosmetics.set(address,{drone:persisted.drone??-1,hologram:persisted.hologram??-1})
   serverAuraTier.set(address,persisted.aura??-1)
-  const existing=players.get(address)
+  const existing=allPlayers.get(address)
+  if(existing&&PlayerState.getOrNull(existing)?.joined)selectPlayer(address)
+  else assignArrival(address,mode)
   const entity=existing??engine.addEntity()
   clearDry(address)
   PlayerState.createOrReplace(entity,{
@@ -404,13 +586,13 @@ async function loadPlayer(address:string,displayName:string){
     joined: true,
     alive: true
   })
-  if(!existing)syncEntity(entity, [PlayerState.componentId])
-  players.set(address, entity)
+  if(!existing)syncEntity(entity, [PlayerState.componentId, Deployment.componentId])
+  transfer(address,entity)
   return entity
 }
 
 async function savePlayer(address: string) {
-  const entity = players.get(address)
+  const entity = allPlayers.get(address)??players.get(address)
   const state = entity ? PlayerState.getOrNull(entity) : undefined
   if (!state) return
   const ops=opsRecords.get(address), progress=clientProgress.get(address)
@@ -455,7 +637,7 @@ function sendResult(address: string, action: string, ok: boolean, detail: string
 }
 
 function announce(kind: string, text: string, to?: string) {
-  void room.send('serverEvent', { kind, text }, to ? { to: [to] } : undefined)
+  void room.send('serverEvent', { kind, text }, { to: to?[to]:audience() })
 }
 
 function isNear(address: string, x: number, z: number, radius = 6) {
@@ -482,31 +664,31 @@ function reloadPlayerWeapon(address: string, weaponId: string) {
 
 function joinedPlayerCount() {
   let count = 0
-  for (const [, state] of engine.getEntitiesWith(PlayerState)) if (state.joined) count += 1
+  for (const [, state] of inBattle(PlayerState)) if (state.joined) count += 1
   return count
 }
 
 function aliveCombatantCount() {
   let count = 0
-  for (const [, state] of engine.getEntitiesWith(PlayerState)) if (state.joined && state.alive) count += 1
-  for (const [, state] of engine.getEntitiesWith(BotState)) if (state.active && state.hp > 0) count += 1
+  for (const [, state] of inBattle(PlayerState)) if (state.joined && state.alive) count += 1
+  for (const [, state] of inBattle(BotState)) if (state.active && state.hp > 0) count += 1
   return count
 }
 
 function alivePlayerCount() {
   let count = 0
-  for (const [, state] of engine.getEntitiesWith(PlayerState)) if (state.joined && state.alive) count += 1
+  for (const [, state] of inBattle(PlayerState)) if (state.joined && state.alive) count += 1
   return count
 }
 
 function activeEnemyCount() {
   let count = 0
-  for (const [, state] of engine.getEntitiesWith(BotState)) if (state.active && state.hp > 0) count += 1
+  for (const [, state] of inBattle(BotState)) if (state.active && state.hp > 0) count += 1
   return count
 }
 
 function resetPlayersForRound() {
-  for (const [, state] of engine.getEntitiesWith(PlayerState)) {
+  for (const [, state] of inBattle(PlayerState)) {
     if (!state.joined) continue
     const mutable = PlayerState.getMutable(players.get(normalizeAddress(state.playerId))!)
     clearDry(mutable.playerId)
@@ -569,7 +751,7 @@ function enemyPart(botId: string, parent: Entity, position: Vector3, scale: Vect
     albedoColor: Color4.fromHexString(color), emissiveColor: emissive ? Color4.fromHexString(color) : undefined,
     emissiveIntensity: emissive ? 2.4 : 0, metallic: color === '#62665aff' ? 0.05 : 0.68, roughness: 0.48
   })
-  syncEntity(entity, [Transform.componentId, MeshRenderer.componentId, Material.componentId])
+  syncBattle(entity, [Transform.componentId, MeshRenderer.componentId, Material.componentId])
   const parts = enemyParts.get(botId) ?? []; parts.push(entity); enemyParts.set(botId, parts)
   return entity
 }
@@ -682,13 +864,13 @@ function spawnBot(index: number, forcedVariant?: EnemyVariant, missionNumber = 1
   if(def.family==='mutant'){
     buildMutantAvatar(botId,entity,variant)
     Raycast.create(entity,{originOffset:Vector3.create(0,.7,0),direction:{ $case:'globalDirection',globalDirection:Vector3.Forward()},maxDistance:1.4,queryType:RaycastQueryType.RQT_HIT_FIRST,timestamp:Date.now()})
-    syncEntity(entity,variant==='king-mutant'?[Transform.componentId,MeshCollider.componentId,BotState.componentId,GltfContainer.componentId,Animator.componentId]:[Transform.componentId,MeshCollider.componentId,BotState.componentId,AvatarShape.componentId])
+    syncBattle(entity,variant==='king-mutant'?[Transform.componentId,MeshCollider.componentId,BotState.componentId,GltfContainer.componentId,Animator.componentId]:[Transform.componentId,MeshCollider.componentId,BotState.componentId,AvatarShape.componentId])
   }else{
     // Publish fix: synchronize the drone root before synchronizing its child meshes.
     // In the live realm the visual parts reference this entity as their Transform parent;
     // publishing the children first can leave the parent unresolved and make the drone
     // invisible even though its authoritative AI/projectiles continue to run.
-    syncEntity(entity,[Transform.componentId,MeshCollider.componentId,BotState.componentId])
+    syncBattle(entity,[Transform.componentId,MeshCollider.componentId,BotState.componentId])
     // Drone geometry is built client-side from synchronized BotState in published matches.
     // This avoids relying on networked child Transform/MeshRenderer/Material entities.
   }
@@ -712,7 +894,7 @@ function spawnLoot(index: number) {
   const entity = engine.addEntity()
   Transform.create(entity, { position: Vector3.create(spawn.x, spawn.y ?? 1.05, spawn.z), scale: Vector3.create(0.85, 0.85, 0.85) })
   LootState.create(entity, { lootId, kind, amount, active: true })
-  syncEntity(entity, [Transform.componentId, LootState.componentId])
+  syncBattle(entity, [Transform.componentId, LootState.componentId])
   loot.set(lootId, entity)
 }
 
@@ -736,7 +918,7 @@ function spawnPandoraBox(index: number) {
     roughness: 0.28
   })
   LootState.create(entity, { lootId, kind: 'life-credit', amount: 1, active: true })
-  syncEntity(entity, [Transform.componentId, MeshRenderer.componentId, MeshCollider.componentId, Material.componentId, LootState.componentId])
+  syncBattle(entity, [Transform.componentId, MeshRenderer.componentId, MeshCollider.componentId, Material.componentId, LootState.componentId])
   loot.set(lootId, entity)
 }
 
@@ -769,7 +951,7 @@ function beginRound(mode: GameMode, wave=1) {
 
 function activeEnemyFamilyCount(family: 'mutant' | 'drone') {
   let count = 0
-  for (const [, bot] of engine.getEntitiesWith(BotState)) if (bot.active && bot.hp > 0 && bot.family === family) count += 1
+  for (const [, bot] of inBattle(BotState)) if (bot.active && bot.hp > 0 && bot.family === family) count += 1
   return count
 }
 
@@ -810,8 +992,8 @@ function finishRound() {
   let winner = 'No survivor'
   if (state.mode === 'coop-bots') winner = alivePlayerCount() > 0 && activeEnemyCount() === 0 ? 'SURVIVOR TEAM' : activeEnemyCount() > 0 ? 'HOSTILE FORCES' : 'No survivor'
   else {
-    for (const [, player] of engine.getEntitiesWith(PlayerState)) if (player.joined && player.alive) winner = player.displayName
-    for (const [, bot] of engine.getEntitiesWith(BotState)) if (bot.active && bot.hp > 0) winner = bot.displayName
+    for (const [, player] of inBattle(PlayerState)) if (player.joined && player.alive) winner = player.displayName
+    for (const [, bot] of inBattle(BotState)) if (bot.active && bot.hp > 0) winner = bot.displayName
   }
   state.phase = 'results'
   state.endsAt = Date.now() + GAME.resultsSeconds * 1000
@@ -862,7 +1044,6 @@ function applyDamageToPlayer(targetAddress: string, damage: number, attackerAddr
   return true
 }
 
-const lastEyeStyle=new Map<Entity,string>()
 function setEnemyEye(botId: string, state: string, damaged = false) {
   const eye = enemyEyes.get(botId)
   if (!eye) return
@@ -887,7 +1068,7 @@ function spawnEnemyLoot(bot: ReturnType<typeof BotState.get>, position: Vector3)
   Transform.create(entity, { position: drop, scale: bot.family==='drone'?Vector3.create(.9,.5,.68):Vector3.create(0.55, 0.55, 0.55) })
   MeshCollider.setBox(entity,ColliderLayer.CL_POINTER)
   LootState.create(entity, { lootId, kind, amount, active: true })
-  syncEntity(entity, [Transform.componentId, MeshCollider.componentId, LootState.componentId])
+  syncBattle(entity, [Transform.componentId, MeshCollider.componentId, LootState.componentId])
   loot.set(lootId, entity)
 }
 
@@ -953,8 +1134,8 @@ function createEnemyProjectile(origin: Vector3, targetId: string, damage: number
   const direction = Vector3.normalize(Vector3.subtract(Vector3.create(target.x, target.y + 0.8, target.z), origin))
   const entity = engine.addEntity()
   Transform.create(entity, { position: Vector3.clone(origin), scale: Vector3.create(toxic ? 0.42 : 0.22, toxic ? 0.42 : 0.22, toxic ? 0.42 : 0.7), rotation: Quaternion.multiply(Quaternion.lookRotation(direction), Quaternion.fromEulerDegrees(0,270,0)) })
-  if (toxic) { GltfContainer.create(entity,{src:'assets/Models/MutantBullet_v66.glb',visibleMeshesCollisionMask:0,invisibleMeshesCollisionMask:0}); Transform.getMutable(entity).scale=Vector3.create(1.36,1.36,1.36); AudioSource.create(entity,{audioClipUrl:'assets/Audio/User/mutant-acid-attack.mp3',playing:true,loop:false,volume:.45}); syncEntity(entity,[Transform.componentId,GltfContainer.componentId,AudioSource.componentId]) }
-  else { GltfContainer.create(entity,{src:'assets/Models/DroneBullet_v65.glb'}); Transform.getMutable(entity).scale=Vector3.create(1.36,1.36,1.36); AudioSource.create(entity,{audioClipUrl:'assets/Audio/User/enemy-missile-fire.mp3',playing:true,loop:false,volume:.45}); syncEntity(entity,[Transform.componentId,GltfContainer.componentId,AudioSource.componentId]) }
+  if (toxic) { GltfContainer.create(entity,{src:'assets/Models/MutantBullet_v66.glb',visibleMeshesCollisionMask:0,invisibleMeshesCollisionMask:0}); Transform.getMutable(entity).scale=Vector3.create(1.36,1.36,1.36); AudioSource.create(entity,{audioClipUrl:'assets/Audio/User/mutant-acid-attack.mp3',playing:true,loop:false,volume:.45}); syncBattle(entity,[Transform.componentId,GltfContainer.componentId,AudioSource.componentId]) }
+  else { GltfContainer.create(entity,{src:'assets/Models/DroneBullet_v65.glb'}); Transform.getMutable(entity).scale=Vector3.create(1.36,1.36,1.36); AudioSource.create(entity,{audioClipUrl:'assets/Audio/User/enemy-missile-fire.mp3',playing:true,loop:false,volume:.45}); syncBattle(entity,[Transform.componentId,GltfContainer.componentId,AudioSource.componentId]) }
   Raycast.create(entity,{originOffset:Vector3.Zero(),direction:{ $case:'globalDirection',globalDirection:direction},maxDistance:1.25,queryType:RaycastQueryType.RQT_HIT_FIRST,timestamp:Date.now()})
   projectiles.set(entity, { targetId,shooter,origin:Vector3.clone(origin), velocity: Vector3.scale(direction, toxic ? 8 : 11), damage: Math.max(1,Math.round(damage*2)), expiresAt: Date.now() + 4200, toxic })
 }
@@ -967,7 +1148,7 @@ function spawnImpactFx(position:Vector3,toxic:boolean,damage=0){
     MeshRenderer.setBox(e)
     Material.setPbrMaterial(e,toxic?{albedoColor:Color4.fromHexString('#38ff56aa'),emissiveColor:Color4.fromHexString('#22d948ff'),emissiveIntensity:2.8,roughness:.45}:{albedoColor:Color4.fromHexString(i%2?'#49bfffff':'#ff6b18ff'),emissiveColor:Color4.fromHexString(i%2?'#39aaffff':'#ff7a18ff'),emissiveIntensity:8,roughness:.2})
     if(!toxic&&i===0)AudioSource.create(e,{audioClipUrl:'assets/Audio/User/enemy-big-explosion.mp3',playing:true,loop:false,volume:1})
-    syncEntity(e,!toxic&&i===0?[Transform.componentId,MeshRenderer.componentId,Material.componentId,AudioSource.componentId]:[Transform.componentId,MeshRenderer.componentId,Material.componentId]);impactFx.set(e,{expiresAt:now+(toxic?900:900),toxic,damage:0,lastTick:0})
+    syncBattle(e,!toxic&&i===0?[Transform.componentId,MeshRenderer.componentId,Material.componentId,AudioSource.componentId]:[Transform.componentId,MeshRenderer.componentId,Material.componentId]);impactFx.set(e,{expiresAt:now+(toxic?900:900),toxic,damage:0,lastTick:0})
   }
 }
 function updateImpactFx(){const now=Date.now();for(const[e,fx]of impactFx){const t=Transform.getMutableOrNull(e);if(!t||now>=fx.expiresAt){engine.removeEntity(e);impactFx.delete(e);continue}}}
@@ -1035,11 +1216,10 @@ function handleFire(address: string, directionX: number, directionY: number, dir
   state.badgeGearUsedMask |= base==='pulse-rifle'?BADGE_GEAR.rifle:base==='rail-pistol'?BADGE_GEAR.pistol:BADGE_GEAR.shotgun
   const id=++shotSequence
   rounds.set(id,{owner:address,position:origin,direction,weapon:base,profile:weapon,range:Math.max(90,weapon.range),travel:0,damage:(weapon.damage+(state.workshopGun===weapon.id?5:0))*(1+channels)})
-  void room.send('weaponFired',{sequence,id,playerId:address,weapon:base,gun:weapon.gunId,origin,direction})
+  void room.send('weaponFired',{sequence,id,playerId:address,weapon:base,gun:weapon.gunId,origin,direction},{to:audience()})
   sendResult(address,'fire',true,'Shot fired')
 }
 
-const damaged=new Map<number,number>()
 function damageMetro(index:number,amount:number){
  const p=city[index]
  if(!p?.hp||demolished.has(index)||isInsideOutpost(p))return
@@ -1068,7 +1248,6 @@ function damageBuild(e:Entity,amount:number){
  if(b.hp<=0){builds.delete(b.buildId);engine.removeEntity(e)}
 }
 let shotSequence=0
-const rounds=new Map<number,{owner:string,position:Vector3,direction:Vector3,weapon:WeaponId,profile:ReturnType<typeof gunStats>,range:number,travel:number,damage:number}>()
 function advanceRounds(dt:number){
   const match=MatchState.get(matchEntity)
   if(match.phase!=='active'){rounds.clear();return}
@@ -1085,7 +1264,7 @@ function advanceRounds(dt:number){
       if(d<wall){wall=d;built=e}
     }
     let distance=Math.min(step,wall),part='',victim='',enemy:Entity|undefined,critical=false
-    for(const [entity,bot,t] of engine.getEntitiesWith(BotState,Transform)){
+    for(const [entity,bot,t] of inBattle(BotState,Transform)){
       if(!bot.active||isInsideOutpost(t.position))continue
       const test=hitZone(r.position,r.direction,distance,t,bot.variant)
       if(!test||test.distance>=wall)continue
@@ -1125,7 +1304,7 @@ function advanceRounds(dt:number){
       if(built!==undefined)damageBuild(built,r.damage)
       else if(scenery.distance===wall)damageMetro(scenery.index,r.damage)
     }
-    void room.send('roundImpact',{id,position:r.position,direction:r.direction,variant,part,critical,sever,body,yaw})
+    void room.send('roundImpact',{id,position:r.position,direction:r.direction,variant,part,critical,sever,body,yaw},{to:audience()})
   }
 }
 let explosiveDamageSource = ''
@@ -1156,7 +1335,7 @@ function explodeBomb(entity: Entity, bomb: ReturnType<typeof BombState.getMutabl
     const distance = Vector3.distance(transform.position, position)
     if (distance <= BOMB.blastRadius) applyDamageToPlayer(address, Math.max(12, Math.round(BOMB.maxDamage * (1 - distance / BOMB.blastRadius))), bomb.ownerId,'blast',transform.position)
   }
-  for (const [botEntity, bot, botTransform] of engine.getEntitiesWith(BotState, Transform)) {
+  for (const [botEntity, bot, botTransform] of inBattle(BotState, Transform)) {
     if (!bot.active) continue
     const distance = Vector3.distance(transform.position, botTransform.position)
     if (distance <= BOMB.blastRadius) {
@@ -1186,7 +1365,7 @@ function handleThrowBomb(address: string, directionX: number, directionY: number
   Material.setPbrMaterial(entity, { albedoColor: Color4.fromHexString('#25291fff'), emissiveColor: Color4.fromHexString('#9b25ffff'), emissiveIntensity: 1.7, metallic: .58, roughness: .44 })
   const velocity = Vector3.add(Vector3.scale(direction, BOMB.throwSpeed), Vector3.create(0, 5.6, 0))
   BombState.create(entity, { bombId, ownerId: address, phase: 'thrown', explodeAt: Date.now() + BOMB.fuseMs, expiresAt: 0, velocityX: velocity.x, velocityY: velocity.y, velocityZ: velocity.z })
-  syncEntity(entity, [Transform.componentId, MeshRenderer.componentId, MeshCollider.componentId, Material.componentId, BombState.componentId])
+  syncBattle(entity, [Transform.componentId, MeshRenderer.componentId, MeshCollider.componentId, Material.componentId, BombState.componentId])
   thrownBombs.set(bombId, entity)
   sendResult(address, 'bomb', true, `Bomb thrown - ${player.bombs} remaining`)
 }
@@ -1305,7 +1484,7 @@ function handleBuild(address: string, kindValue: string, x: number, y: number, z
   GltfContainer.create(entity,{src:kindValue==='bench'?'assets/Models/YardBench.glb':kindValue==='chair'?'assets/Models/YardChair.glb':kindValue==='bed'?'assets/Models/YardBed.glb':kindValue==='wall'?walls[style]:kindValue==='ramp'?'assets/Models/YardRamp.glb':floors[style],visibleMeshesCollisionMask:ColliderLayer.CL_POINTER|ColliderLayer.CL_PHYSICS,invisibleMeshesCollisionMask:ColliderLayer.CL_POINTER|ColliderLayer.CL_PHYSICS})
   const buildId = `build-${MatchState.get(matchEntity).round}-${nextBuildId++}`
   BuildState.create(entity, { buildId, ownerId: address, kind: kindValue, hp: 150 })
-  syncEntity(entity, [Transform.componentId, GltfContainer.componentId, BuildState.componentId])
+  syncBattle(entity, [Transform.componentId, GltfContainer.componentId, BuildState.componentId])
   builds.set(buildId, entity)
   player.buildStock--
   player.materials-=cost
@@ -1383,9 +1562,6 @@ function collectNearbyLoot(requester:string,id:string) {
 // v109: persistent wall-following state. A blocked Mutant/King never takes a blind
 // sideways step through a collider. It stops, turns, probes the chosen side on the next
 // frame, and keeps following that wall until the direct route is clear again.
-const mutantWallAvoid = new Map<Entity,{side:number,until:number}>()
-const probeRefresh=new Map<Entity,number>()
-const mutantProbes = new Map<Entity,{f:Entity,l:Entity,r:Entity}>()
 function ensureMutantProbes(owner:Entity,position:Vector3){
   let p=mutantProbes.get(owner);if(p)return p
   const make=()=>{const e=engine.addEntity();Transform.create(e,{position:Vector3.clone(position)});Raycast.create(e,{originOffset:Vector3.create(0,1.05,0),direction:{$case:'globalDirection',globalDirection:Vector3.Forward()},maxDistance:2.4,queryType:RaycastQueryType.RQT_HIT_FIRST,timestamp:Date.now()});return e}
@@ -1492,8 +1668,6 @@ function processBackupCalls(now: number) {
   }
 }
 
-const motion=new EnemyMotion()
-const fallen=new Map<Entity,number>()
 function clearEnemy(entity:Entity){
   fallen.delete(entity)
   motion.remove(entity)
@@ -1542,10 +1716,9 @@ function removeFallen(now:number){
   }
 }
 
-const nextDroneVolley=new Map<string,number>()
 function updateBots(dt: number) {
   beginCrowd()
-  for(const [id,state,t] of engine.getEntitiesWith(BotState,Transform)){
+  for(const [id,state,t] of inBattle(BotState,Transform)){
     if(state.active&&!state.airborne)reserveGround(id,t.position)
   }
   const now = Date.now()
@@ -1560,7 +1733,7 @@ function updateBots(dt: number) {
     const position = Transform.getOrNull(avatar)?.position
     if (position && !isInsideOutpost(position)&&!protectedApproach(position)) targets.set(address, position)
   }
-  for (const [entity, readonlyBot, readonlyTransform] of engine.getEntitiesWith(BotState, Transform)) {
+  for (const [entity, readonlyBot, readonlyTransform] of inBattle(BotState, Transform)) {
     if (!readonlyBot.active) continue
     const bot = BotState.getMutable(entity), transform = Transform.getMutable(entity)
     let targetId = '', targetPosition: Vector3 | undefined, targetDistance = Number.POSITIVE_INFINITY
@@ -1766,7 +1939,7 @@ function applyStormDamage() {
       applyDamageToPlayer(address, 5, 'storm')
     }
   }
-  for (const [entity, bot, transform] of engine.getEntitiesWith(BotState, Transform)) {
+  for (const [entity, bot, transform] of inBattle(BotState, Transform)) {
     if (bot.active && Vector3.distance(transform.position, center) > match.zoneRadius) applyDamageToBot(entity, 5, 'storm')
   }
 }
@@ -1783,7 +1956,7 @@ function handleSceneSession(address:string,session:string){
 }
 function deployBrief(address:string,index:number){
   const campaign=clientProgress.get(address),state=MatchState.getMutable(matchEntity)
-  if(!campaign||!missionForIndex(index)||state.mode==='pvp'||state.phase!=='active'||missionAdvanceAt)return false
+  if(!campaign||!isMissionUnlocked(index,campaign.completedGeneratedMissions)||state.mode==='pvp'||state.phase!=='active'||missionAdvanceAt)return false
   if(joinedPlayerCount()>1)return false
   if(campaign.missionAcceptedIndex!==index){
     campaign.missionMemoryFound=campaign.missionDataRamFound=0
@@ -1864,11 +2037,14 @@ function serverSystem(dt: number) {
           const missionDef=missionForIndex(index)
           const campaign=clientProgress.get(address)
           if(campaign&&missionDef){
-            if(!campaign.completedGeneratedMissions.includes(missionDef.id))campaign.completedGeneratedMissions.push(missionDef.id)
-            campaign.deploymentWave=mission%GAME.totalMissions+1
-            campaign.missionAcceptedIndex=(index+1)%GENERATED_MISSIONS.length
-            campaign.missionMemoryFound=campaign.missionDataRamFound=0
-            activeGeneratedMissionByPlayer.set(address,campaign.missionAcceptedIndex)
+            const next=(index+1)%GENERATED_MISSIONS.length
+            if(isMissionUnlocked(index,campaign.completedGeneratedMissions)){
+              if(!campaign.completedGeneratedMissions.includes(missionDef.id))campaign.completedGeneratedMissions.push(missionDef.id)
+              campaign.missionAcceptedIndex=next
+              campaign.deploymentWave=next%GAME.totalMissions+1
+              campaign.missionMemoryFound=campaign.missionDataRamFound=0
+            }
+            activeGeneratedMissionByPlayer.set(address,next)
             sendProgress(address,campaign)
           }
           if(missionDef){player.missionTypesMask |= completedMissionMask(missionDef); player.badgePlacesMask |= completedPlaceMask(missionDef)}
@@ -1887,7 +2063,6 @@ function serverSystem(dt: number) {
         if (mission >= GAME.totalMissions) { finishRound(); return }
         state.threatLevel = mission + 1
         for(const [,entity] of players){const pl=PlayerState.getMutableOrNull(entity);if(pl?.joined)pl.missionStartedAt=now}
-        for(const [address,campaign] of clientProgress)activeGeneratedMissionByPlayer.set(address,campaign.missionAcceptedIndex)
         for(const address of players.keys())syncParts(address)
         // Replenish spent fuel and packs for late squad arrivals on the next wave.
         for(let index=0;index<WORLD_LOOT_SPAWNS.length;index++){
@@ -1999,19 +2174,28 @@ function operationChanged(address:string){if(!opsRecords.has(address))return;sen
 export function setupServer() {
   const carHits=new Map<Entity,number>()
   setupTaxiServer(address=>executeTask(()=>savePlayer(address)),(id,damage,address,start)=>{
+   selectPlayer(address)
    const car=city[id],now=Date.now()
    if(isInsideOutpost(car))return
-   for(const [enemy,bot,t] of engine.getEntitiesWith(BotState,Transform)){
+   for(const [enemy,bot,t] of inBattle(BotState,Transform)){
     if(!bot.active||isInsideOutpost(t.position)||!crossedByCar(start,car,car.y,t.position)||(carHits.get(enemy)??0)>now)continue
     carHits.set(enemy,now+900)
     applyDamageToBot(enemy,runOverDamage(damage,bot),address)
    }
-  },damageMetro)
+  },(index,damage,address)=>{selectPlayer(address);damageMetro(index,damage)})
   console.log('[SERVER] Project Exodus server booting')
   protectAuthoritativeState()
+  battles.set('main',primary)
   createMatchState()
+  primary.matchEntity=matchEntity
+  const onDeployment:typeof room.onMessage=(event,handler)=>room.onMessage(event,(data,ctx)=>{
+    if(!ctx?.from)return
+    selectPlayer(normalizeAddress(ctx.from))
+    handler(data,ctx)
+  })
+  onDeployment('sessionRequest',(data,ctx)=>{if(ctx)chooseSession(normalizeAddress(ctx.from),data)})
 
-  room.onMessage('prestigeEquip', (data, context) => {
+  onDeployment('prestigeEquip', (data, context) => {
     if (!context?.from) return
     const address = normalizeAddress(context.from)
     const gear=cosmetics.get(address)
@@ -2031,7 +2215,7 @@ export function setupServer() {
     serverAuraTier.set(address, tier)
     executeTask(()=>savePlayer(address))
   })
-  room.onMessage('joinMatch', (data, context) => {
+  onDeployment('joinMatch', (data, context) => {
     if (!context) return
     const address = normalizeAddress(context.from)
     if (!isGameMode(data.mode)) return sendResult(address, 'join', false, 'Invalid match mode')
@@ -2041,7 +2225,8 @@ export function setupServer() {
     if (!players.has(address) && joinedPlayerCount() >= GAME.maxPlayers) return sendResult(address, 'join', false, 'Arena is full')
     executeTask(async () => {
       if(loading.has(address))return
-      const previous=players.get(address)
+      selectPlayer(address)
+      const previous=allPlayers.get(address)
       if(previous&&PlayerState.getOrNull(previous)?.joined){
         sendProgress(address,clientProgress.get(address)!)
         sendOperations(address)
@@ -2050,14 +2235,16 @@ export function setupServer() {
         if(!returning.alive&&MatchState.get(matchEntity).mode!=='pvp')resetPlayerForRespawn(returning,true)
         syncParts(address)
       handleSceneSession(address,data.sceneSession)
-        startCountdown(mode,difficulty,clientProgress.get(address)?.deploymentWave)
+        if(!waiting.has(address))startCountdown(mode,difficulty,clientProgress.get(address)?.deploymentWave)
+      directory(address)
         return sendResult(address,'join',true,'Already connected')
       }
       loading.add(address)
       cancelled.delete(address)
       try{
        if(previous)await savePlayer(address)
-       await loadPlayer(address,data.displayName.slice(0,32))
+       await loadPlayer(address,data.displayName.slice(0,32),mode)
+       selectPlayer(address)
       }catch(error){
        if(cancelled.has(address))return
        if(error instanceof Error && error.message==='Missing server identity')return // Client retries as the avatar syncs.
@@ -2071,22 +2258,18 @@ export function setupServer() {
       }finally{loading.delete(address)}
       sendOperations(address)
       syncGear(address)
-      const restored=clientProgress.get(address)!
-      const running=MatchState.get(matchEntity)
-      // A late joiner follows the live team's wave without rebuilding it.
-      if(running.mode!=='pvp'&&(running.phase==='active'||running.phase==='countdown'))
-        restored.deploymentWave=missionAdvanceAt?running.threatLevel%GAME.totalMissions+1:Math.max(1,running.threatLevel)
-      activeGeneratedMissionByPlayer.set(address,restored.missionAcceptedIndex)
+      syncJoinedMission(address)
       handleSceneSession(address,data.sceneSession)
       void savePlayer(address)
       sendProgress(address, clientProgress.get(address) ?? sanitizeProgress({}))
       sendResult(address,'join',true,previewRoom?'Local preview. Progress is temporary.':guests.has(address)?'Guest session. Progress is temporary.':'Cloud progress restored.')
       announce('joined', `${data.displayName || 'A runner'} entered the lobby`)
-      startCountdown(mode,difficulty,clientProgress.get(address)?.deploymentWave)
+      if(!waiting.has(address))startCountdown(mode,difficulty,clientProgress.get(address)?.deploymentWave)
+      directory(address)
     })
   })
 
-  room.onMessage('saveProgress', (data, context) => {
+  onDeployment('saveProgress', (data, context) => {
     if (!context) return
     const address = normalizeAddress(context.from)
     try {
@@ -2096,7 +2279,7 @@ export function setupServer() {
       if(!current||!entity||!PlayerState.getOrNull(entity)?.joined||parsed.owner!==address)return
       const requested=sanitizeProgress(parsed)
       // Only requestMission can change the deployment. Ignore stale client snapshots.
-      const brief=missionForIndex(current.missionAcceptedIndex>=0?current.missionAcceptedIndex:Math.max(0,MatchState.get(matchEntity).threatLevel-1))
+      const brief=missionForIndex(activeGeneratedMissionByPlayer.get(address)??current.missionAcceptedIndex)
       const [mx,mz,rx,rz]=archiveSites[brief?.place??'outpost']
       const pos=getPlayerPosition(address)
       const near=(x:number,z:number)=>PlayerState.get(entity).alive&&!!pos&&Math.abs(pos.y-1.25)<4&&Math.hypot(pos.x-x,pos.z-z)<=3.5
@@ -2115,7 +2298,7 @@ export function setupServer() {
     }
   })
 
-  room.onMessage('leaveMatch', (_data, context) => {
+  onDeployment('leaveMatch', (_data, context) => {
     if (!context) return
     const address = normalizeAddress(context.from)
     const entity = players.get(address)
@@ -2124,23 +2307,23 @@ export function setupServer() {
     executeTask(() => savePlayer(address))
   })
 
-  room.onMessage('fireWeapon', (data, context) => {
+  onDeployment('fireWeapon', (data, context) => {
     if (!context) return
     handleFire(normalizeAddress(context.from), data.directionX, data.directionY, data.directionZ,data.sequence)
   })
 
-  room.onMessage('throwBomb', (data, context) => {
+  onDeployment('throwBomb', (data, context) => {
     if (!context) return
     handleThrowBomb(normalizeAddress(context.from), data.directionX, data.directionY, data.directionZ)
   })
 
-  room.onMessage('boost',(data,context)=>{if(context)jetBoost(normalizeAddress(context.from),data.request)})
-  room.onMessage('buildStructure', (data, context) => {
+  onDeployment('boost',(data,context)=>{if(context)jetBoost(normalizeAddress(context.from),data.request)})
+  onDeployment('buildStructure', (data, context) => {
     if (!context) return
     handleBuild(normalizeAddress(context.from), data.kind, data.x, data.y, data.z, data.yaw,data.style)
   })
 
-  room.onMessage('selectWeapon', (data, context) => {
+  onDeployment('selectWeapon', (data, context) => {
     if (!context) return
     const address = normalizeAddress(context.from)
     const entity = players.get(address)
@@ -2151,17 +2334,17 @@ export function setupServer() {
     sendResult(address, 'weapon', true, gunStats(player).name)
   })
 
-  room.onMessage('reloadWeapon', (data, context) => {
+  onDeployment('reloadWeapon', (data, context) => {
     if (!context) return
     const address = normalizeAddress(context.from)
     reloadPlayerWeapon(address, data.weapon)
   })
 
-  room.onMessage('collectLoot', (_data, context) => {
+  onDeployment('collectLoot', (_data, context) => {
     if (context) collectNearbyLoot(normalizeAddress(context.from),_data.lootId)
   })
 
-  room.onMessage('useItem', (data, context) => {
+  onDeployment('useItem', (data, context) => {
     if (!context) return
     const address = normalizeAddress(context.from)
     const entity = players.get(address)
@@ -2197,7 +2380,7 @@ export function setupServer() {
   })
 
   // v84: Server-owned squads; independent from existing mission and badge progression.
-  room.onMessage('operationsRequest',(data,context)=>{
+  onDeployment('operationsRequest',(data,context)=>{
     if(!context)return;const address=normalizeAddress(context.from);const rec=opsRecords.get(address);if(!rec)return;
     const playerEntity=players.get(address)
     if(!playerEntity||!PlayerState.getOrNull(playerEntity)?.joined)return
@@ -2243,7 +2426,7 @@ export function setupServer() {
     sendResult(address,'operations',true,`+${target.rp} RP claimed${rankIndex(rec.rp)>before?' — PROMOTED TO '+RANKS[rankIndex(rec.rp)][0]:''}`);
     sendOperations(address);executeTask(()=>saveOperations(address));
   })
-  room.onMessage('squadAction', (data, context) => {
+  onDeployment('squadAction', (data, context) => {
     if (!context) return
     const address = normalizeAddress(context.from)
     if (!players.has(address)) return sendResult(address, 'squad', false, 'Join online CO-OP first; squads are unavailable in offline solo mode')
@@ -2309,13 +2492,15 @@ export function setupServer() {
     }
   })
 
-  room.onMessage('requestMission', (data, context) => {
+  onDeployment('requestMission', (data, context) => {
     if (!context) return
     const address = normalizeAddress(context.from)
     const entity = players.get(address)
     const player = entity ? PlayerState.getMutableOrNull(entity) : undefined
     const pos=getPlayerPosition(address)
     if(!player?.joined||!player.alive||!isMissionId(data.missionId)||!pos||!isInsideOutpost(pos))return sendResult(address,'mission',false,'Use the Outpost mission board')
+    const cleared=clientProgress.get(address)?.completedGeneratedMissions
+    if(!cleared||!isMissionUnlocked(data.index,cleared))return sendResult(address,'mission',false,'Mission locked. Complete the previous mission first.')
     if(!deployBrief(address,data.index))return sendResult(address,'mission',false,joinedPlayerCount()>1?'Shared mission active. Finish the current wave with your team.':'Wait for the current deployment to finish.')
     const nextMission=data.missionId
     player.missionId = nextMission
@@ -2325,7 +2510,7 @@ export function setupServer() {
     sendResult(address, 'mission', true, `${GENERATED_MISSIONS[data.index].name} accepted`)
   })
 
-  room.onMessage('completeMission', (data, context) => {
+  onDeployment('completeMission', (data, context) => {
     if (!context) return
     const address = normalizeAddress(context.from)
     const entity = players.get(address)
@@ -2342,7 +2527,7 @@ export function setupServer() {
     executeTask(() => savePlayer(address))
   })
 
-  room.onMessage('buySupply', (data, context) => {
+  onDeployment('buySupply', (data, context) => {
     if (!context) return
     const address = normalizeAddress(context.from)
     const entity = players.get(address)
@@ -2359,13 +2544,14 @@ export function setupServer() {
     sendResult(address, 'shop', true, `Purchased ${data.item.replace('-', ' ')}`)
   })
 
-  room.onMessage('respawnPlayer', (data, context) => {
+  onDeployment('respawnPlayer', (data, context) => {
     if (!context) return
     const address = normalizeAddress(context.from)
     restartDeployment(address,data.choice)
   })
 
   onLeaveScene((userId) => {
+    selectPlayer(normalizeAddress(userId))
     cancelled.add(normalizeAddress(userId))
     const address = normalizeAddress(userId)
     const entity = players.get(address)
@@ -2379,16 +2565,16 @@ export function setupServer() {
     elapsed+=dt
     if(elapsed<10)return
     elapsed=0
-    for(const [address,entity] of players){
+    for(const [address,entity] of allPlayers){
       if(loading.has(address))continue
       executeTask(async()=>{
         await savePlayer(address)
-        if(cancelled.has(address)&&!loading.has(address)&&players.get(address)===entity&&!PlayerState.getOrNull(entity)?.joined){
+        if(cancelled.has(address)&&!loading.has(address)&&allPlayers.get(address)===entity&&!PlayerState.getOrNull(entity)?.joined){
           closeSave(address)
         }
       })
     }
   })
-  engine.addSystem(serverSystem)
+  engine.addSystem(tickBattles)
   console.log('[SERVER] Project Exodus server ready')
 }

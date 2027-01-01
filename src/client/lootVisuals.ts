@@ -1,3 +1,4 @@
+import { inSession } from './sessions'
 import { WEAPONS, isWeaponId } from '../shared/config'
 import { hasGunVisual, worldGuns } from './gunVisuals'
 import { gunBase, newGuns } from '../shared/arsenal'
@@ -74,7 +75,7 @@ function destroyVisual(visual:LootVisual){if(visual.label!==undefined)engine.rem
 function lootVisualSystem(dt:number,eligible:(kind:string,id:string)=>boolean){
   const seen=new Set<string>(),now=Date.now()/1000
   const player=Transform.getOrNull(engine.PlayerEntity)?.position
-  for(const[entity,loot,transform]of engine.getEntitiesWith(LootState,Transform)){
+  for(const[entity,loot,transform]of inSession(LootState,Transform)){
     if(player&&loot.active&&(transform.position.x-player.x)**2+(transform.position.z-player.z)**2>85**2)continue
     const available=eligible(loot.kind,loot.lootId)
     if(!available&&!loot.kind.startsWith('gun-')&&!loot.kind.startsWith('ammo-'))continue

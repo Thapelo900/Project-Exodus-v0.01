@@ -25,6 +25,7 @@ export const clientState = {
   isMobile: false,
   mobileThirdPerson: false,
   joined: false,
+  outpostLobbyOpen: false,
   inventoryOpen: false,
   mapOpen: false,
   controlsOpen: false,

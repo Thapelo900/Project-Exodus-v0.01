@@ -1,3 +1,5 @@
+import { isMissionUnlocked } from '../shared/missionLocks'
+import { inSession, setupSessions } from './sessions'
 import { gunBase, gunId, gunStats, gunEligible } from '../shared/arsenal'
 import { withinPickupFloor } from '../shared/roomLoot'
 import { reportHit, targetVitals } from './hitFeedback'
@@ -89,7 +91,7 @@ export function getLocalPlayerState() {
 
 export function getMatchState() {
   if (clientState.localSolo) return getLocalSoloMatch()
-  for (const [, state] of engine.getEntitiesWith(MatchState)) return state
+  for (const [, state] of inSession(MatchState)) return state
   return undefined
 }
 
@@ -169,7 +171,7 @@ function updateThreatHud() {
   let aimed:ReturnType<typeof BotState.get>|undefined,recent:typeof aimed
   let limit=Math.max(90,gunStats(player).range)
   let nearest: Vector3 | undefined, nearestDistance = Number.POSITIVE_INFINITY
-  for (const [, bot, transform] of engine.getEntitiesWith(BotState, Transform)) {
+  for (const [, bot, transform] of inSession(BotState, Transform)) {
     if(bot.botId===id)recent=bot
     if (!bot.active || bot.hp <= 0) continue
     const distance=Vector3.distance(transform.position,camera.position)
@@ -181,7 +183,7 @@ function updateThreatHud() {
   const best=targetVitals.read(aimed,recent,now)
   clientState.enemyHitLoss=best?.loss??0
   clientState.enemyTargetName=best?.name??'';clientState.enemyTargetHp=best?.hp??0;clientState.enemyTargetMaxHp=best?.maxHp??0
-  if(player&&player.hp<clientState.lastObservedHp&&nearest){playPlayerHurtSound();const toEnemy=Vector3.normalize(Vector3.subtract(nearest,camera.position)),right=Vector3.normalize(Vector3.create(forward.z,0,-forward.x)),side=Vector3.dot(toEnemy,right),front=Vector3.dot(toEnemy,forward);clientState.damageDirection=Math.abs(side)>.55?(side>0?'RIGHT':'LEFT'):(front>0?'FRONT':'BACK');clientState.damageUntil=now+750;for(const[,b,t]of engine.getEntitiesWith(BotState,Transform)){if(b.active&&b.hp>0&&b.family==='mutant'&&Vector3.distance(t.position,camera.position)<5){playMutantAttackHitSound();break}}}
+  if(player&&player.hp<clientState.lastObservedHp&&nearest){playPlayerHurtSound();const toEnemy=Vector3.normalize(Vector3.subtract(nearest,camera.position)),right=Vector3.normalize(Vector3.create(forward.z,0,-forward.x)),side=Vector3.dot(toEnemy,right),front=Vector3.dot(toEnemy,forward);clientState.damageDirection=Math.abs(side)>.55?(side>0?'RIGHT':'LEFT'):(front>0?'FRONT':'BACK');clientState.damageUntil=now+750;for(const[,b,t]of inSession(BotState,Transform)){if(b.active&&b.hp>0&&b.family==='mutant'&&Vector3.distance(t.position,camera.position)<5){playMutantAttackHitSound();break}}}
   if(player)clientState.lastObservedHp=player.hp
   if(clientState.damageUntil<now)clientState.damageDirection=''
   if(clientState.droneAlertUntil<now)clientState.droneAlert=''
@@ -348,8 +350,9 @@ export function reloadWeapon() {
 }
 
 export function requestMission(missionId: MissionId, index:number) {
+  if(!isMissionUnlocked(index,clientState.completedGeneratedMissions))return notify('Mission locked. Complete the previous mission first.',3)
   clientState.missionCompletionSent = ''
-  if (clientState.localSolo) return notify(acceptLocalMission(), 3)
+  if (clientState.localSolo) return notify(acceptLocalMission(missionId,index), 3)
   void room.send('requestMission', { missionId,index })
 }
 
@@ -405,7 +408,7 @@ function collectNearbyItems(pos:Vector3){
  nextLootCheck=now+100
  const player=getLocalPlayerState()
  for(const [id,until] of pendingLoot)if(now>=until)pendingLoot.delete(id)
- for(const [,loot,pose] of engine.getEntitiesWith(LootState,Transform)){
+ for(const [,loot,pose] of inSession(LootState,Transform)){
   if(taxiActive()&&loot.kind!=='petrol')continue
   if(!loot.active||!canCollect(loot.kind,loot.lootId,player)||pendingLoot.has(loot.lootId)||!withinPickupFloor(loot.lootId,pos,pose.position))continue
   if(Math.hypot(pos.x-pose.position.x,pos.z-pose.position.z)>3||(loot.kind!=='petrol'&&crossesWall(pos,pose.position)))continue
@@ -478,7 +481,7 @@ function clientInputSystem(dt: number) {
   setOutpostMusic(clientState.insideOutpost)
   setBattleMusic(match?.phase === 'active' && combatReady)
   let nearbyDrone=false, mutantAlert=false
-  if(avatar&&combatReady&&match?.phase==='active')for(const[,b,t]of engine.getEntitiesWith(BotState,Transform)){
+  if(avatar&&combatReady&&match?.phase==='active')for(const[,b,t]of inSession(BotState,Transform)){
     if(!b.active||b.hp<=0)continue
     const d=Vector3.distance(t.position,avatar.position)
     if(b.family==='drone'&&d<55)nearbyDrone=true
@@ -536,7 +539,7 @@ function clientInputSystem(dt: number) {
   if(!primaryFireHeld)heldGun=''
   if(primaryFirePressed)heldGun=gunId(localPlayer??undefined)
   if(localPlayer?.alive===false){primaryFireHeld=false;return}
-  if(clientState.mapOpen||clientState.controlsOpen||clientState.inventoryOpen||clientState.badgesOpen||clientState.shopOpen||clientState.missionTerminalOpen)return
+  if(clientState.outpostLobbyOpen||clientState.mapOpen||clientState.controlsOpen||clientState.inventoryOpen||clientState.badgesOpen||clientState.shopOpen||clientState.missionTerminalOpen)return
   if(avatar&&localPlayer?.alive&&clientState.joined&&!clientState.memoryStoryOpen&&!clientState.dataStoryOpen)collectNearbyItems(avatar.position)
   if(clientState.insideOutpost||match?.phase!=='active'){primaryFireHeld=false;return}
   if(localPlayer?.alive&&localPlayer.jetpack){
@@ -569,6 +572,7 @@ function clientInputSystem(dt: number) {
 }
 
 export function setupClient() {
+  setupSessions()
   SkyboxTime.createOrReplace(engine.RootEntity, { fixedTime: 82800 })
   setupIntroCinematic()
   setupUi()

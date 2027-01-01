@@ -1,5 +1,7 @@
 import { engine, Schemas } from '@dcl/sdk/ecs'
 
+export const Deployment = engine.defineComponent('exodus::deployment', { id: Schemas.String })
+
 export const TaxiState = engine.defineComponent('exodus::taxi', {
   id:Schemas.Int,driver:Schemas.String,front:Schemas.String,rearLeft:Schemas.String,rearRight:Schemas.String,x:Schemas.Float,z:Schemas.Float,yaw:Schemas.Float,driving:Schemas.Boolean,opening:Schemas.Boolean,npc:Schemas.Boolean
 })
@@ -145,6 +147,7 @@ export const BombState = engine.defineComponent('exodus::bomb-state', {
 const SERVER_ID = 'authoritative-server'
 
 export function protectAuthoritativeState() {
+  Deployment.validateBeforeChange((value) => value.senderAddress === SERVER_ID)
   MatchState.validateBeforeChange((value) => value.senderAddress === SERVER_ID)
   PlayerState.validateBeforeChange((value) => value.senderAddress === SERVER_ID)
   BotState.validateBeforeChange((value) => value.senderAddress === SERVER_ID)

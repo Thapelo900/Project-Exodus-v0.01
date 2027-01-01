@@ -15,6 +15,13 @@ async function boot(server,preview=true){
   const check=(condition,msg)=>{if(!condition)throw Error(msg)}
   p.joined=true
   state.phase='active';state.mode='coop-bots';state.threatLevel=2
+  check(isMissionUnlocked(0,[])&&!isMissionUnlocked(1,[]),'first deployment only')
+  check(!isMissionUnlocked(-1,[])&&!isMissionUnlocked(.5,[])&&!isMissionUnlocked(100,[]),'invalid mission indices')
+  check(!isMissionUnlocked(2,[2])&&firstUnfinishedMission([2])===0,'cannot skip a missing prerequisite')
+  const legacy=progressFromPersisted({completedGeneratedMissions:[1,4],missionAcceptedIndex:4,deploymentWave:5})
+  check(legacy.missionAcceptedIndex===1&&legacy.deploymentWave===2,'locked legacy save resumes at first gap')
+  check(!deployBrief(address,1),'blocked deployment before previous completion')
+  campaign.completedGeneratedMissions=[1]
   campaign.missionAcceptedIndex=1;activeGeneratedMissionByPlayer.set(address,1)
   p.alive=false
   serverSystem(.01)
@@ -29,6 +36,7 @@ async function boot(server,preview=true){
   for(const e of bots.values())BotState.getMutable(e).active=false
   serverSystem(.01);serverSystem(.01)
   check(p.missionsCompleted===1&&campaign.missionAcceptedIndex===2,'advance exactly once')
+  check(isMissionUnlocked(2,campaign.completedGeneratedMissions)&&!isMissionUnlocked(3,campaign.completedGeneratedMissions),'unlock exactly one mission')
   missionAdvanceAt=1;serverSystem(.01)
   check(state.threatLevel===3&&activeEnemyCount()>0,'next wave')
   const waveThreeCount=activeEnemyCount()
@@ -49,6 +57,7 @@ async function boot(server,preview=true){
   check(ids()[0]===old[0],'retry must not reset the wave')
   handleSceneSession(address,'new')
   check(ids().length===waveThreeCount&&!ids().some(id=>old.includes(id)),'scene reload replaces every enemy')
+  check(!deployBrief(address,3),'locked after reload')
   const before=ids()
   check(deployBrief(address,1)&&state.threatLevel===2&&campaign.missionAcceptedIndex===1,'new mission changes stage')
   check(!ids().some(id=>before.includes(id)),'new mission replaces enemies')

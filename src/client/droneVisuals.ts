@@ -1,3 +1,4 @@
+import { inSession } from './sessions'
 import { propHeight } from '../shared/groundNavigation'
 import { playEnemyBigExplosionSound } from './audio'
 import { Billboard, Entity, GltfContainer, Material, MaterialTransparencyMode, MeshRenderer, Transform, engine } from '@dcl/sdk/ecs'
@@ -84,7 +85,7 @@ function animateEffects(dt:number){
 function droneVisualSystem(dt:number){
  animateEffects(dt)
  const seen=new Set<string>(),camera=Transform.getOrNull(engine.CameraEntity)
- if(!clientState.localSolo)for(const [root,bot,pose] of engine.getEntitiesWith(BotState,Transform)){
+ if(!clientState.localSolo)for(const [root,bot,pose] of inSession(BotState,Transform)){
   if(bot.family!=='drone')continue
   const id=bot.botId
   seen.add(id)

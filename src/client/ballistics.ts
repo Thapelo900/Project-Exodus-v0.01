@@ -1,3 +1,4 @@
+import { inSession } from './sessions'
 import { cityRay } from '../shared/metro'
 import { muzzlePosition } from './viewmodel'
 import { engine, Entity, GltfContainer, Material, MaterialTransparencyMode, MeshRenderer, Transform } from '@dcl/sdk/ecs'
@@ -49,7 +50,7 @@ export function tracer(data:{id:number,origin:Vector3,direction:Vector3,weapon:s
  const axis=Vector3.normalize(data.direction)
  let limit=Math.min(90,wallDistance(data.origin,axis,90),cityRay(data.origin,axis,90).distance)
  if(local){
-  for(const [,bot,pose] of engine.getEntitiesWith(BotState,Transform)){
+  for(const [,bot,pose] of inSession(BotState,Transform)){
    if(!bot.active)continue
    const test=hitZone(data.origin,axis,limit,pose,bot.variant)
    if(test)limit=Math.min(limit,test.distance)
@@ -116,7 +117,7 @@ export function aimAtZone(dir:Vector3,feet:Vector3){
  const cam=Transform.getOrNull(engine.CameraEntity)
  if(!cam)return dir
  let nearest=90
- for(const [,bot,t] of engine.getEntitiesWith(BotState,Transform)){
+ for(const [,bot,t] of inSession(BotState,Transform)){
   if(!bot.active)continue
   const hit=hitZone(cam.position,dir,nearest,t,bot.variant)
   if(hit)nearest=hit.distance

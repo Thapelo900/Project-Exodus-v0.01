@@ -8,7 +8,7 @@ import {bumperTarget,vehicleDamage,advanceTraffic,routes,clearRoute,parking,setT
 
 // Only the server issues leases. The driver predicts locally, bounded by the road
 // footprint, the actual player position and a time-based travel allowance.
-export function setupTaxiServer(save:(address:string)=>void=()=>{},hit:(id:number,damage:number,driver:string,start:{x:number,z:number,yaw:number})=>void=()=>{},crash:(index:number,damage:number)=>void=()=>{}){
+export function setupTaxiServer(save:(address:string)=>void=()=>{},hit:(id:number,damage:number,driver:string,start:{x:number,z:number,yaw:number})=>void=()=>{},crash:(index:number,damage:number,address:string)=>void=()=>{}){
  const traffic=new Map<number,number>()
  function tank(address:string){
   for(const [e,p] of engine.getEntitiesWith(PlayerState)){
@@ -122,7 +122,7 @@ export function setupTaxiServer(save:(address:string)=>void=()=>{},hit:(id:numbe
   if(travel>.001)hit(msg.id,Math.max(1,damage),address,start)
   if(impact&&damage&&now-lease.impactAt>850){
    const target=bumperTarget(msg,msg.action==='reverseImpact')
-   if(target!==undefined)crash(target,damage)
+   if(target!==undefined)crash(target,damage,address)
    lease.impactAt=now;lease.speed=0
   }
   if(!state.driving||travel>.0001||state.yaw!==msg.yaw){

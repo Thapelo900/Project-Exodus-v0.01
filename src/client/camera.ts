@@ -48,7 +48,7 @@ export function setupFirstPersonEnforcement(dead:()=>boolean,riding:()=>boolean=
     }
     previousThird=third
     clientState.mobileThirdPerson=third
-    const archiveOpen=clientState.memoryStoryOpen||clientState.dataStoryOpen||clientState.controlsOpen||clientState.mapOpen||clientState.inventoryOpen||clientState.shopOpen||clientState.missionTerminalOpen||clientState.badgesOpen||clientState.welcomeOpen
+    const archiveOpen=clientState.outpostLobbyOpen||clientState.memoryStoryOpen||clientState.dataStoryOpen||clientState.controlsOpen||clientState.mapOpen||clientState.inventoryOpen||clientState.shopOpen||clientState.missionTerminalOpen||clientState.badgesOpen||clientState.welcomeOpen
     if (inside !== previousInside || archiveWasOpen!==archiveOpen) {
       archiveWasOpen=archiveOpen
       previousInside = inside
@@ -62,12 +62,24 @@ export function setMobileThirdPerson(_enabled: boolean) {
   clientState.mobileThirdPerson = clientState.insideOutpost
 }
 
+let lastAligned=0
 function cameraAtPlayer() {
   const player=Transform.getOrNull(engine.PlayerEntity)?.position
   const camera=Transform.getOrNull(engine.CameraEntity)?.position
-  if (!player || !camera) return false
-  // Wait for the actual camera to reach the player before drawing the weapon.
-  return Math.hypot(camera.x-player.x,camera.z-player.z)<.65 && Math.abs(camera.y-player.y)<2.6
+  if (!player || !camera || CameraMode.getOrNull(engine.CameraEntity)?.mode===CameraType.CT_THIRD_PERSON) {
+    lastAligned=0
+    return false
+  }
+  // Explorer can publish camera and player transforms on adjacent frames.
+  // Never enter FPS on a distant camera, but tolerate a brief sprint offset.
+  const distance=Math.hypot(camera.x-player.x,camera.z-player.z)
+  const height=Math.abs(camera.y-player.y)
+  const now=Date.now()
+  if(distance<.65 && height<2.6){
+    lastAligned=now
+    return true
+  }
+  return lastAligned>0 && now-lastAligned<140 && distance<1.55 && height<2.6
 }
 
 export function isFirstPersonCamera() {

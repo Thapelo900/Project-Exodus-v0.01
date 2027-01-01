@@ -1,3 +1,6 @@
+import {setupOutpostLobby,outpostLobby} from './outpostLobby'
+import { isMissionUnlocked, firstUnfinishedMission } from '../shared/missionLocks'
+import { inSession } from './sessions'
 import * as steelHud from './steelHud'
 import { gunBase, gunId, gunStats } from '../shared/arsenal'
 import { gunArt } from './gunVisuals'
@@ -68,7 +71,7 @@ function structures(w:number,h:number,self?:any,zoom=1){
   dots.push(<UiEntity key={'plot'+i} uiTransform={{positionType:'absolute',position:{left,top},width,height,borderWidth:1,borderColor:roofEdge,zIndex:2,pointerFilter:'none'}} uiBackground={{color:Color4.fromHexString(roofColors[p.kind])}}/>)
  }
  const player=getLocalPlayerState()
- for(const [e,loot,t] of engine.getEntitiesWith(LootState,Transform)){
+ for(const [e,loot,t] of inSession(LootState,Transform)){
   if(!loot.active||!['build-kit','jetpack','gas'].includes(loot.kind)||!canCollect(loot.kind,loot.lootId,player))continue
   const left=self?w/2+(t.position.x-self.position.x)*w*zoom/480:t.position.x*w/480
   const top=self?h/2-(t.position.z-self.position.z)*h*zoom/480:(1-t.position.z/480)*h
@@ -80,7 +83,7 @@ function structures(w:number,h:number,self?:any,zoom=1){
   const label=loot.kind==='build-kit'?'KIT':loot.kind==='jetpack'?'JET':'GAS'
   dots.push(<Label key={'supply'+e} value={label} fontSize={10} color={label==='KIT'?c.amber:label==='JET'?c.cyan:c.white} uiTransform={{positionType:'absolute',position:{left:left-13,top:top-7},width:27,height:15,zIndex:4,pointerFilter:'none'}} uiBackground={panel}/>)
  }
- for(const [e,b,t] of engine.getEntitiesWith(BuildState,Transform)){
+ for(const [e,b,t] of inSession(BuildState,Transform)){
   const left=self?w/2+(t.position.x-self.position.x)*w*zoom/480:t.position.x*w/480
   const top=self?h/2-(t.position.z-self.position.z)*h*zoom/480:(1-t.position.z/480)*h
   const cell=Math.floor(left/5)+'/'+Math.floor(top/5)
@@ -90,7 +93,7 @@ function structures(w:number,h:number,self?:any,zoom=1){
  }
  return dots
 }
-function worldEnemyDots(mapWidth:number,mapHeight:number,mini=false,self?:any,zoom=1){const out:any[]=[];for(const[entity,b,t]of engine.getEntitiesWith(BotState,Transform)){if(!b.active||b.hp<=0)continue;let left:number,top:number;if(mini&&self){left=mapWidth/2+(t.position.x-self.position.x)/480*(mapWidth*zoom)-4;top=mapHeight/2-(t.position.z-self.position.z)/480*(mapHeight*zoom)-4}else{left=t.position.x/480*mapWidth-4;top=(1-t.position.z/480)*mapHeight-4}if(left<-8||top<-8||left>mapWidth||top>mapHeight)continue;out.push(<UiEntity key={String(entity)} uiTransform={{positionType:'absolute',position:{left,top},width:9,height:9,borderColor:Color4.fromHexString('#ffffffff'),borderWidth:1,zIndex:5,pointerFilter:'none'}} uiBackground={{color:enemyDotColor(b)}}/>)}return out}
+function worldEnemyDots(mapWidth:number,mapHeight:number,mini=false,self?:any,zoom=1){const out:any[]=[];for(const[entity,b,t]of inSession(BotState,Transform)){if(!b.active||b.hp<=0)continue;let left:number,top:number;if(mini&&self){left=mapWidth/2+(t.position.x-self.position.x)/480*(mapWidth*zoom)-4;top=mapHeight/2-(t.position.z-self.position.z)/480*(mapHeight*zoom)-4}else{left=t.position.x/480*mapWidth-4;top=(1-t.position.z/480)*mapHeight-4}if(left<-8||top<-8||left>mapWidth||top>mapHeight)continue;out.push(<UiEntity key={String(entity)} uiTransform={{positionType:'absolute',position:{left,top},width:9,height:9,borderColor:Color4.fromHexString('#ffffffff'),borderWidth:1,zIndex:5,pointerFilter:'none'}} uiBackground={{color:enemyDotColor(b)}}/>)}return out}
 function worldPlayerDots(mapWidth:number,mapHeight:number,mini=false,self?:any,zoom=1){if(clientState.selectedMode==='pvp'||clientState.localSolo||!clientState.joined)return null;const out:any[]=[];for(const[entity,identity,t]of engine.getEntitiesWith(PlayerIdentityData,Transform)){if(!identity.address)continue;let left:number,top:number;if(mini&&self){left=mapWidth/2+(t.position.x-self.position.x)/480*(mapWidth*zoom)-5;top=mapHeight/2-(t.position.z-self.position.z)/480*(mapHeight*zoom)-5}else{left=t.position.x/480*mapWidth-5;top=(1-t.position.z/480)*mapHeight-5}if(left<-10||top<-10||left>mapWidth||top>mapHeight)continue;out.push(<UiEntity key={String(entity)} uiTransform={{positionType:'absolute',position:{left,top},width:11,height:11,borderColor:c.cyan,borderWidth:2,zIndex:6,pointerFilter:'none'}} uiBackground={{color:Color4.fromHexString('#ffffffff')}}/>)}return out}
 
 let nextAmmoScan=0
@@ -103,7 +106,7 @@ function ammoGuide(t:ReturnType<typeof Transform.getOrNull>){
   nextAmmoScan=now+350
   bridgeGoal=undefined
   let nearest=Infinity
-  for(const [,loot,pose] of engine.getEntitiesWith(LootState,Transform)){
+  for(const [,loot,pose] of inSession(LootState,Transform)){
    if(!loot.active||!(loot.kind.startsWith('ammo-')||loot.kind.startsWith('gun-'))||!canCollect(loot.kind,loot.lootId,p))continue
    const pos=pose.position
    if(Math.abs(t.position.y-pos.y)>2.25)continue
@@ -185,7 +188,7 @@ function fullMap(){
   </UiEntity>
 }
 
-function enemyCounts(){let mutants=0,drones=0,kings=0;for(const [,bot] of engine.getEntitiesWith(BotState)){if(!bot.active||bot.hp<=0)continue;if(bot.variant==='king-mutant')kings++;else if(bot.family==='mutant')mutants++;else if(bot.family==='drone')drones++;}return {mutants,drones,kings}}
+function enemyCounts(){let mutants=0,drones=0,kings=0;for(const [,bot] of inSession(BotState)){if(!bot.active||bot.hp<=0)continue;if(bot.variant==='king-mutant')kings++;else if(bot.family==='mutant')mutants++;else if(bot.family==='drone')drones++;}return {mutants,drones,kings}}
 function mission(){const match=getMatchState(),counts=enemyCounts(),i=Math.max(0,Math.min(GENERATED_MISSIONS.length-1,clientState.missionAcceptedIndex>=0?clientState.missionAcceptedIndex:0)),gm=GENERATED_MISSIONS[i],loc=(LOCATIONS as any)[gm.place],complete=(match?.announcement??'').includes('COMPLETE');return <UiEntity uiTransform={{positionType:'absolute',position:clientState.isMobile?{left:18,top:130}:{left:16,top:258},width:clientState.isMobile?293:318,height:clientState.isMobile?188:198,alignItems:'center',justifyContent:'center',flexDirection:'column',borderColor:c.red,borderWidth:0}} uiBackground={panel}><Label value={`MISSION ${String(gm.id).padStart(3,'0')}\n${gm.name}`} fontSize={clientState.isMobile?12:14} color={c.white} textAlign="middle-center" uiTransform={{width:clientState.isMobile?249:274,height:clientState.isMobile?34:37}}/>
  <Label value={complete?'MISSION COMPLETE':clientState.isMobile?`${gm.objective}  •  ${gm.difficulty}\n${loc.name}`:`${gm.objective} • ${gm.difficulty} • ${loc.name}`} fontSize={complete?20:clientState.isMobile?11:13} color={complete?c.green:c.cyan} textAlign="middle-center" uiTransform={{width:clientState.isMobile?249:274,height:clientState.isMobile?29:22}}/>
  <Label value={gm.brief} fontSize={clientState.isMobile?10:11} color={c.white} textAlign="middle-center" uiTransform={{width:clientState.isMobile?249:274,height:clientState.isMobile?53:61}}/>
@@ -262,15 +265,16 @@ function noScope(p:ReturnType<typeof getLocalPlayerState>){
 }
 function ammo(){const p=getLocalPlayerState();const w=gunStats(p??undefined),art=gunArt(w.gunId),empty=w.gunId==='empty',mag=p?.[w.magazineField]??0,reserve=p?.[w.ammoField]??0,status=empty?'FIND GUN':mag>0?w.fireMode:reserve>0?'RELOAD':'FIND\nAMMO';return <UiEntity uiTransform={{positionType:'absolute',position:clientState.isMobile?{right:245,top:145}:{right:18,top:188},width:clientState.isMobile?192:252,height:clientState.isMobile?116:122,padding:'11px 10px',flexDirection:'column',borderWidth:0,borderRadius:12}} uiBackground={panel}><UiEntity uiTransform={{width:clientState.isMobile?172:232,height:48,flexDirection:'row',alignItems:'center'}}><UiEntity uiTransform={{width:clientState.isMobile?62:92,height:48,positionType:'relative'}}>{art?<UiEntity uiTransform={{positionType:'absolute',position:{left:clientState.isMobile?2:4,top:clientState.isMobile?9.5:3},width:clientState.isMobile?58:84,height:clientState.isMobile?29:42,pointerFilter:'none'}} uiBackground={{texture:{src:art},textureMode:'stretch'}}/>:null}</UiEntity><Label value={`${mag} | ${reserve}`} fontSize={clientState.isMobile?17:20} textAlign="middle-center" color={mag>0?c.white:c.red} uiTransform={{width:clientState.isMobile?62:82,height:40,margin:{top:0,right:0,bottom:0,left:1}}}/><Label value={w.name.toUpperCase()} fontSize={clientState.isMobile?9:10} textAlign="middle-center" color={c.muted} uiTransform={{width:clientState.isMobile?43:59,height:32}}/></UiEntity><UiEntity uiTransform={{width:clientState.isMobile?172:232,height:40,margin:{top:5,right:0,bottom:0,left:0},flexDirection:'row',alignItems:'center'}}><Label value={status} fontSize={12} color={mag>0?c.muted:c.amber} textAlign="middle-center" uiTransform={{width:clientState.isMobile?62:92,height:40}}/>{empty?null:<Button value="E  RELOAD" fontSize={12} color={c.white} uiTransform={{width:clientState.isMobile?94:128,height:30,margin:{top:3,right:0,bottom:0,left:8},borderWidth:0}} uiBackground={{color:c.red}} onMouseDown={reloadWeapon}/>}</UiEntity></UiEntity>}
 
-function quickSlot(number:string,src:string,label:string,sub:string,selected:boolean,onClick:()=>void){
- selected=selected||(clientState.quickPressed===Number(number)&&Date.now()<clientState.quickPressedUntil)
- const mobile=clientState.isMobile
- return <UiEntity uiTransform={{width:mobile?102:128,height:mobile?62:72,margin:'0 2px',positionType:'relative',flexDirection:'column',alignItems:'center',justifyContent:'center',borderWidth:selected?4:2,borderColor:selected?c.amber:Color4.fromHexString('#747980ff'),pointerFilter:'block'}} uiBackground={panel} onMouseDown={onClick}>
-   <Label value={number} fontSize={mobile?11:13} color={selected?c.amber:c.white} uiTransform={{positionType:'absolute',position:{left:5,top:3},width:16,height:16,pointerFilter:'none'}}/>
-   {Number(number)<=3
+function quickSlot(number:string,src:string,label:string,sub:string,selected:boolean,onClick?:()=>void){
+ selected=selected|| (!!number&&clientState.quickPressed===Number(number)&&Date.now()<clientState.quickPressedUntil)
+ const mobile=clientState.isMobile,weapon=!!number&&Number(number)<=3
+ const width=weapon?(mobile?102:128):(mobile?84:106)
+ return <UiEntity uiTransform={{width,height:mobile?62:72,margin:'0 2px',positionType:'relative',flexDirection:'column',alignItems:'center',justifyContent:'center',borderWidth:selected?4:2,borderColor:selected?c.amber:Color4.fromHexString('#747980ff'),pointerFilter:onClick?'block':'none'}} uiBackground={panel} onMouseDown={onClick}>
+   {number?<Label value={number} fontSize={mobile?11:13} color={selected?c.amber:c.white} uiTransform={{positionType:'absolute',position:{left:5,top:3},width:16,height:16,pointerFilter:'none'}}/>:null}
+   {weapon
     ? <UiEntity uiTransform={{width:mobile?70:86,height:mobile?35:43,pointerFilter:'none'}} uiBackground={src?{texture:{src},textureMode:'stretch'}:undefined}/>
     : assetIcon(src,mobile?35:43)}
-   <Label value={label+'  '+sub} fontSize={mobile?9:11} color={selected?c.amber:c.white} uiTransform={{width:mobile?94:118,height:mobile?14:17,pointerFilter:'none'}}/>
+   <Label value={label+'  '+sub} fontSize={mobile?9:11} color={selected?c.amber:c.white} uiTransform={{width:width-8,height:mobile?14:17,pointerFilter:'none'}}/>
  </UiEntity>
 }
 function quickbar(){
@@ -287,6 +291,7 @@ function quickbar(){
   {quickSlot('6','Images/loot-water.png','WATER',`${p?.water??0}`,false,()=>activateQuickItem(6))}
   {quickSlot('7','Images/loot-shield.png','SHIELD',String(p?.shieldCells??0),false,()=>activateQuickItem(7))}
   {quickSlot('8','Images/ui/health.png','LIFE',String(p?.lifeCredits??0),false,()=>activateQuickItem(8))}
+  {quickSlot('','Images/loot-petrol.png','PETROL',Math.floor(p?.petrol??0)+'m',false)}
  </UiEntity>
 }
 function crosshair(){return <UiEntity uiTransform={{positionType:'absolute',position:{left:'50%',top:'50%'},width:34,height:34,margin:{top:-17,right:0,bottom:0,left:-17},zIndex:30,pointerFilter:'none'}}><UiEntity uiTransform={{positionType:'absolute',position:{left:15,top:0},width:3,height:10}} uiBackground={{color:c.white}}/><UiEntity uiTransform={{positionType:'absolute',position:{left:15,bottom:0},width:3,height:10}} uiBackground={{color:c.white}}/><UiEntity uiTransform={{positionType:'absolute',position:{left:0,top:15},width:10,height:3}} uiBackground={{color:c.white}}/><UiEntity uiTransform={{positionType:'absolute',position:{right:0,top:15},width:10,height:3}} uiBackground={{color:c.white}}/></UiEntity>}
@@ -336,6 +341,8 @@ function missionTerminal(){
  const pageSize=8,totalPages=Math.ceil(GENERATED_MISSIONS.length/pageSize),page=Math.max(0,Math.min(totalPages-1,clientState.missionTerminalPage)),start=page*pageSize
  const visible=GENERATED_MISSIONS.slice(start,start+pageSize)
  const i=Math.max(0,Math.min(GENERATED_MISSIONS.length-1,clientState.missionTerminalSelected)),m=GENERATED_MISSIONS[i],loc=(LOCATIONS as any)[m.place],counts=enemyCounts(),accepted=clientState.missionAcceptedIndex===i
+ const locked=!isMissionUnlocked(i,clientState.completedGeneratedMissions)
+ const nextId=firstUnfinishedMission(clientState.completedGeneratedMissions)+1
  const completedCount=clientState.completedGeneratedMissions.size
  const eligibleMemory=Array.from({length:10},(_,n)=>n+1).find(id=>completedCount>=id*5&&!clientState.collectedMemoryIds.has(id))
  const missedRam=!clientState.collectedDataRamIds.has(1)
@@ -355,9 +362,9 @@ function missionTerminal(){
    <Label value={loc.name.toUpperCase()} fontSize={12} color={c.cyan} textAlign='middle-center' uiTransform={pos(1376,216,161,45,99)}/>
    <Label value={`PAGE ${page+1}/${totalPages}`} fontSize={16} color={c.cyan} textAlign='middle-center' uiTransform={pos(242,731,137,43,99)}/>
    {/* Full-width selectable rows; text is left-aligned, never squeezed into a centered button label. */}
-   {visible.map((x,n)=>{const idx=start+n,done=clientState.completedGeneratedMissions.has(x.id),ram=x.ram+(x.id>1&&missedRam?1:0),selected=idx===i;const y=281+n*53;return <UiEntity uiTransform={{...pos(78,y,462,51,99),borderColor:selected?c.red:Color4.fromHexString('#00000000'),borderWidth:selected?2:0}} uiBackground={{color:selected?Color4.fromHexString('#6a0a1aaf'):Color4.fromHexString('#00000001')}} onMouseEnter={()=>playUiHoverSound()} onMouseDown={()=>{playUiSelectSound();clientState.missionTerminalSelected=idx}}>
-     <Label value={done?'✓':'◈'} fontSize={25} color={selected?c.amber:c.cyan} uiTransform={{positionType:'absolute',position:{left:p(9),top:p(10)},width:p(38),height:p(38),pointerFilter:'none'}}/>
-     <Label value={`${String(x.id).padStart(3,'0')}  ${x.name.toUpperCase()}`} fontSize={16} color={c.white} textAlign='middle-left' uiTransform={{positionType:'absolute',position:{left:p(59),top:p(4)},width:p(375),height:p(25),pointerFilter:'none'}}/>
+   {visible.map((x,n)=>{const idx=start+n,rowLocked=idx>=nextId,done=clientState.completedGeneratedMissions.has(x.id),ram=x.ram+(x.id>1&&missedRam?1:0),selected=idx===i;const y=281+n*53;return <UiEntity uiTransform={{...pos(78,y,462,51,99),borderColor:selected?c.red:Color4.fromHexString('#00000000'),borderWidth:selected?2:0}} uiBackground={{color:selected?Color4.fromHexString('#6a0a1aaf'):Color4.fromHexString('#00000001')}} onMouseEnter={()=>playUiHoverSound()} onMouseDown={()=>{playUiSelectSound();clientState.missionTerminalSelected=idx}}>
+     <Label value={rowLocked?'--':done?'✓':'◈'} fontSize={25} color={selected?c.amber:c.cyan} uiTransform={{positionType:'absolute',position:{left:p(9),top:p(10)},width:p(38),height:p(38),pointerFilter:'none'}}/>
+     <Label value={`${String(x.id).padStart(3,'0')}  ${rowLocked?'LOCKED   ':''}${x.name.toUpperCase()}`} fontSize={rowLocked?13:16} color={rowLocked?Color4.fromHexString('#a1a7b4ff'):c.white} textAlign='middle-left' uiTransform={{positionType:'absolute',position:{left:p(59),top:p(4)},width:p(375),height:p(25),pointerFilter:'none'}}/>
      <Label value={`${(LOCATIONS as any)[x.place].name.toUpperCase()}  •  ${x.objective.toUpperCase()}  •  ${x.difficulty.toUpperCase()}  •  ${eligibleMemory?1:0} MP / ${ram} RAM`} fontSize={10} color={c.white} textAlign='middle-left' uiTransform={{positionType:'absolute',position:{left:p(59),top:p(28)},width:p(375),height:p(21),pointerFilter:'none'}}/>
      <Label value="❯" fontSize={24} color={c.cyan} uiTransform={{positionType:'absolute',position:{left:p(429),top:p(10)},width:p(25),height:p(35),pointerFilter:'none'}}/>
     </UiEntity>})}
@@ -369,7 +376,9 @@ function missionTerminal(){
    <Label value={`${String(m.id).padStart(3,'0')} — ${m.name.toUpperCase()}\n${m.objective} • ${m.difficulty}\n${m.brief}`} fontSize={13} color={c.white} textAlign='middle-center' uiTransform={pos(606,285,383,113,99)}/>
    <Label value={`${accepted?'☑':'□'} Reach ${loc.name}\n${enemiesDone?'☑':'□'} ${m.objective}: clear required hostiles\n${availableMemory?`${foundMemory>=availableMemory?'☑':'□'} Memory Packs ${foundMemory}/${availableMemory}`:'— Memory Packs 0 available'}\n${availableRam?`${foundRam>=availableRam?'☑':'□'} Data RAMs ${foundRam}/${availableRam}`:'— Data RAMs 0 available'}\n${completed?'☑':'□'} Complete / extract`} fontSize={15} color={c.white} textAlign='middle-left' uiTransform={pos(616,443,370,122,99)}/>
    <Label value={`Find up to 6 kits   Scrap ×${m.materials}   Bombs ×${m.bombs}\nShield Cells ×${m.shieldCells}${m.lifeCredits?`   Life Credits ×${m.lifeCredits}`:''}\n${completed?'REPLAY: repeatable resources only':'Unique collectibles/badges never duplicate'}`} fontSize={15} color={c.amber} textAlign='middle-center' uiTransform={pos(613,620,374,79,99)}/>
-   <Button value="" fontSize={24} color={c.white} uiTransform={pos(592,716,408,69,101)} uiBackground={{color:clear}} onMouseEnter={()=>playUiHoverSound()} onMouseDown={()=>{playUiSelectSound();clientState.missionTerminalOpen=false;requestMission(terminalMissionId(m.place),i)}}/>
+   {locked?<UiEntity uiTransform={{...pos(592,716,408,69,101),borderWidth:2,borderColor:c.red,alignItems:'center',justifyContent:'center'}} uiBackground={{color:Color4.fromHexString('#120b11ff')}}>
+     <Label value={`LOCKED   /   COMPLETE MISSION ${String(nextId).padStart(3,'0')}`} color={c.amber} fontSize={16} textAlign="middle-center" uiTransform={{width:p(401),height:p(60)}}/>
+   </UiEntity>:<Button value="" fontSize={24} color={c.white} uiTransform={pos(592,716,408,69,101)} uiBackground={{color:clear}} onMouseEnter={()=>playUiHoverSound()} onMouseDown={()=>{playUiSelectSound();clientState.missionTerminalOpen=false;requestMission(terminalMissionId(m.place),i)}}/>}
    {/* The map and its live mission marker are in the right-side transparent panel. */}
    <UiEntity uiTransform={{...pos(1068,290,466,270,99),overflow:'hidden'}} uiBackground={{texture:{src:'Images/ui/sector-grid.png'},textureMode:'stretch'}}>
     <UiEntity uiTransform={{positionType:'absolute',position:{left:p(Math.max(0,Math.min(440,loc.x/480*466-13))),top:p(Math.max(0,Math.min(244,(1-loc.z/480)*270-13)))},width:p(26),height:p(26),borderColor:c.red,borderWidth:3,zIndex:4}} uiBackground={{color:Color4.fromHexString('#ff203080')}}/>
@@ -1128,5 +1137,5 @@ function squadPanel(){
 function fieldHelp(){
  return <Button value="HOW TO PLAY" fontSize={13} color={c.white} uiTransform={{positionType:'absolute',position:{left:18,top:66},width:163,height:42,zIndex:18}} uiBackground={panel} onMouseDown={()=>clientState.controlsOpen=true}/>
 }
-function hud(){if(clientState.welcomeOpen)return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{welcomeScreen()}</UiEntity>;if(clientState.cinematicActive)return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{cinematicOverlay()}</UiEntity>;if(clientState.joining)return <UiEntity uiTransform={{width:'100%',height:'100%',justifyContent:'center',alignItems:'center',pointerFilter:'block'}} uiBackground={{color:Color4.create(0,0,0,.65)}}><Label value={clientState.joinAttempts?'Synchronizing with game server...':'Connecting to game server...'} fontSize={26} color={Color4.White()}/></UiEntity>;if(!clientState.joined)return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{lobby()}{soldierGuideDialog()}</UiEntity>;if(deathShot.active)return deathView();if(taxiActive())return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{minimap()}{survival()}{taxiHUD()}{note()}</UiEntity>;const active=!clientState.insideOutpost;return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{active&&clientState.isMobile&&fieldHelp()}{!active&&lobbyPanel()}{active&&compass()}{active&&bridgePrompt()}{minimap()}{active&&mission()}{active&&matchInfo()}{active&&mobilePanelFrames()}{active&&mobileRightStackFrame()}{active&&survival()}{active&&ammo()}{active&&quickbar()}{active&&!clientState.isMobile&&controls()}{active&&!clientState.aiming&&crosshair()}{!clientState.cinematicActive&&operationsHud()}{controlsOverlay()}{badgeCollection()}{memoryPickup()}{memoryStoryPopup()}{dataStoryPopup()}{missionCompleteBanner()}{active&&!clientState.isMobile&&build()}{active&&mobile()}{active&&enemyTarget()}{active&&droneAlert()}{active&&damageIndicator()}{inventory()}{shop()}{missionTerminal()}{squadPanel()}{insiRemotePanel()}{rankScreen()}{soldierLoadoutScreen()}{fullMap()}{note()}{elimination()}{scopeOverlay()}{versionLabel()}{mobilePanelClose()}{soldierGuideDialog()}</UiEntity>}
-export function setupUi(){engine.addSystem(updateMenuFeedback);ReactEcsRenderer.setUiRenderer(hud,{virtualWidth:1920,virtualHeight:1080,screenInset:'device'})}
+function hud(){if(clientState.welcomeOpen)return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{welcomeScreen()}</UiEntity>;if(clientState.cinematicActive)return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{cinematicOverlay()}</UiEntity>;if(clientState.joining)return <UiEntity uiTransform={{width:'100%',height:'100%',justifyContent:'center',alignItems:'center',pointerFilter:'block'}} uiBackground={{color:Color4.create(0,0,0,.65)}}><Label value={clientState.joinAttempts?'Synchronizing with game server...':'Connecting to game server...'} fontSize={26} color={Color4.White()}/></UiEntity>;if(!clientState.joined)return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{lobby()}{soldierGuideDialog()}</UiEntity>;if(deathShot.active)return deathView();if(taxiActive())return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{minimap()}{survival()}{taxiHUD()}{note()}</UiEntity>;if(clientState.outpostLobbyOpen)return outpostLobby(terminalMissionId);const active=!clientState.insideOutpost;return <UiEntity uiTransform={{width:'100%',height:'100%',pointerFilter:'none'}}>{active&&clientState.isMobile&&fieldHelp()}{!active&&lobbyPanel()}{active&&compass()}{active&&bridgePrompt()}{minimap()}{active&&mission()}{active&&matchInfo()}{active&&mobilePanelFrames()}{active&&mobileRightStackFrame()}{active&&survival()}{active&&ammo()}{active&&quickbar()}{active&&!clientState.isMobile&&controls()}{active&&!clientState.aiming&&crosshair()}{!clientState.cinematicActive&&operationsHud()}{controlsOverlay()}{badgeCollection()}{memoryPickup()}{memoryStoryPopup()}{dataStoryPopup()}{missionCompleteBanner()}{active&&!clientState.isMobile&&build()}{active&&mobile()}{active&&enemyTarget()}{active&&droneAlert()}{active&&damageIndicator()}{inventory()}{shop()}{missionTerminal()}{squadPanel()}{insiRemotePanel()}{rankScreen()}{soldierLoadoutScreen()}{fullMap()}{note()}{elimination()}{scopeOverlay()}{versionLabel()}{mobilePanelClose()}{soldierGuideDialog()}</UiEntity>}
+export function setupUi(){setupOutpostLobby();engine.addSystem(updateMenuFeedback);ReactEcsRenderer.setUiRenderer(hud,{virtualWidth:1920,virtualHeight:1080,screenInset:'device'})}

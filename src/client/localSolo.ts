@@ -1,3 +1,5 @@
+import { isMissionUnlocked } from '../shared/missionLocks'
+import { inSession } from './sessions'
 import { city as plots } from '../shared/metroLayout'
 import { demolished as wrecks } from '../shared/metro'
 import { vehicleDamage,crossedByCar,runOverDamage } from '../shared/taxi'
@@ -36,7 +38,7 @@ import {
   PANDORA_BOX_SPAWNS,
   WORLD_LOOT_SPAWNS,
   LOCATIONS,
-  MISSION_ORDER,
+  type MissionId,
   MISSIONS,
   OUTPOST_ZONE,
   isInsideOutpost,
@@ -429,12 +431,19 @@ export function useLocalItem(item: InventoryItem) {
   return 'Shield cell restored 30 shield'
 }
 
-export function acceptLocalMission() {
-  if (!playerEntity) return 'Mission system is loading'
+export function acceptLocalMission(missionId:MissionId,index:number) {
+  if (!playerEntity || !matchEntity) return 'Mission system is loading'
+  if (!isMissionUnlocked(index,clientState.completedGeneratedMissions)) return 'Mission locked'
   const player = PlayerState.getMutable(playerEntity)
-  player.missionId = MISSION_ORDER[player.missionsCompleted % MISSION_ORDER.length]
-  player.missionComplete = false
-  return `${MISSIONS[player.missionId as keyof typeof MISSIONS].name} accepted`
+  if(clientState.missionAcceptedIndex!==index)clientState.missionMemoryFound=clientState.missionDataRamFound=0
+  clientState.missionAcceptedIndex=clientState.missionTerminalSelected=index
+  player.missionId=missionId
+  player.missionComplete=false
+  player.missionStartedAt=Date.now()
+  player.missionDamageTaken=0
+  MatchState.getMutable(matchEntity).threatLevel=index%GAME.totalMissions+1
+  respawnLocalPlayer('rejoin')
+  return GENERATED_MISSIONS[index].name+' accepted'
 }
 
 export function buyLocalSupply(item: string) {
@@ -714,7 +723,7 @@ function removeFallen(now:number){
 
 function updateBots(dt: number, player: ReturnType<typeof PlayerState.getMutable>, playerPosition: Vector3) {
   beginCrowd()
-  for(const [id,state,t] of engine.getEntitiesWith(BotState,Transform)){
+  for(const [id,state,t] of inSession(BotState,Transform)){
     if(state.active&&!state.airborne)reserveGround(id,t.position)
   }
   const now = Date.now()

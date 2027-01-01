@@ -1,3 +1,4 @@
+import { inSession } from './sessions'
 import { engine, Entity, Material, MaterialTransparencyMode, MeshRenderer, Transform } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { BotState } from '../shared/schemas'
@@ -6,7 +7,7 @@ import { mutantFootY, SLAM_RADIUS } from '../shared/enemyMotion'
 export function setupSlamWarnings(){
  const warnings=new Map<Entity,Entity>()
  engine.addSystem(()=>{
-  for(const [enemy,bot] of engine.getEntitiesWith(BotState)){
+  for(const [enemy,bot] of inSession(BotState)){
    if(!bot.active||bot.aiState!=='slam'||warnings.has(enemy))continue
    const x=bot.lastKnownX,z=bot.lastKnownZ,marker=engine.addEntity()
    const diameter=SLAM_RADIUS*2

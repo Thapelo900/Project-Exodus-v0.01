@@ -2,6 +2,8 @@ import { Schemas } from '@dcl/sdk/ecs'
 import { registerMessages } from '@dcl/sdk/network'
 
 export const ExodusMessages = {
+  sessionRequest: Schemas.Map({ action:Schemas.String, id:Schemas.String, index:Schemas.Int }),
+  sessionDirectory: Schemas.Map({ payload:Schemas.String }),
   taxiControl:Schemas.Map({id:Schemas.Int,action:Schemas.String,x:Schemas.Float,z:Schemas.Float,yaw:Schemas.Float}),
   joinMatch: Schemas.Map({ sceneSession: Schemas.String, mode: Schemas.String, displayName: Schemas.String, difficulty: Schemas.String }),
   leaveMatch: Schemas.Map({ reason: Schemas.String }),

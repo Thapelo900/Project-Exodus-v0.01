@@ -1,3 +1,4 @@
+import { inSession } from './sessions'
 import { Entity, GltfContainer, Material, MeshRenderer, Transform, engine } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { clientState, notify } from './state'
@@ -8,7 +9,7 @@ import { setStoryMusic, setArchiveLoadingSound } from './audio'
 import { MatchState } from '../shared/schemas'
 import { archiveSites } from '../shared/pickupSites'
 import { GENERATED_MISSIONS } from '../shared/generatedMissions'
-function currentMatch(){for(const [,m] of engine.getEntitiesWith(MatchState))return m;return undefined}
+function currentMatch(){for(const [,m] of inSession(MatchState))return m;return undefined}
 
 type Pickup={entity:Entity,aura:Entity,kind:'memory'|'ram',position:Vector3,collected:boolean,phase:number}
 const pickups:Pickup[]=[]

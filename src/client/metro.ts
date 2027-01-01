@@ -1,3 +1,4 @@
+import { inSession } from './sessions'
 import { Animator,ColliderLayer,Entity,GltfContainer,MeshCollider,MeshRenderer,Material,Transform,engine } from '@dcl/sdk/ecs'
 import { Quaternion,Vector3 } from '@dcl/sdk/math'
 import { MatchState } from '../shared/schemas'
@@ -57,7 +58,7 @@ export function setupMetro(){
  let last:string|undefined
  engine.addSystem(()=>{
   let value=''
-  for(const [,state] of engine.getEntitiesWith(MatchState)){value=state.destroyedCity??'';break}
+  for(const [,state] of inSession(MatchState)){value=state.destroyedCity??'';break}
   if(last!==value){
    const ids=new Set(value?value.split(',').map(Number):[])
    for(const id of demolished)if(!ids.has(id))demolished.delete(id)

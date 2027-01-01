@@ -36,14 +36,18 @@ let rig:Entity,phase=0,stride=0,recoil=0,kickSide=0
 const muzzleFX:{e:Entity,age:number,life:number,smoke:boolean,x:number,y:number,z:number,dx:number,dy:number,dz:number,size:number}[]=[]
 function animateRig(dt:number,running:boolean){
   const t=Transform.getMutable(rig)
-  const moving=running&&speed>1.1&&(clip==='Idle'||clip==='Walking'||clip==='Sprinting')
-  stride+=((moving?1:0)-stride)*(1-Math.exp(-dt*(moving?9:18)))
-  phase=(phase+dt*Math.min(13,speed*1.45)*stride)%(Math.PI*2)
+  // Keep the same grip pose while moving. Only the shared camera rig moves,
+  // so the hands and weapon cannot get out of phase when speed fluctuates.
+  const pace=clip==='Idle'?Math.min(1,Math.max(0,(speed-.2)/2.8)):0
+  const target=pace*(running?1:.4)
+  const stepTime=Math.min(.05,dt)
+  stride+=(target-stride)*(1-Math.exp(-stepTime*12))
+  phase=(phase+stepTime*Math.min(11,speed*1.4))%(Math.PI*2)
   const sway=Math.sin(phase),step=Math.cos(phase*2),a=stride
   const weight=current==='spectre'?1.28:current==='viper'?.82:current&&gunBase(current)==='scattergun'?1.12:current&&gunBase(current)==='rail-pistol'?.76:1
   const kick=recoil*(1-Math.exp(-flashAge*115))*Math.exp(-flashAge*16)
-  t.position=Vector3.create(.018*sway*a*weight,(-.018+.012*step)*a+.004*kick,-.012*a-.018*kick)
-  t.rotation=Quaternion.fromEulerDegrees((1.4+step*.85)*a-1.5*kick,a*sway*1.3+kickSide*kick,(-3.4+2.2*sway)*a*weight+kickSide*kick*.7)
+  t.position=Vector3.create(.007*sway*a*weight,(-.007+.004*step)*a+.004*kick,-.004*a-.018*kick)
+  t.rotation=Quaternion.fromEulerDegrees((.42+step*.24)*a-1.5*kick,a*sway*.42+kickSide*kick,(-.8+.6*sway)*a*weight+kickSide*kick*.7)
 }
 // Sample the same camera-relative barrel used by the flash, including sprint sway.
 export function muzzlePosition(id:string){
@@ -212,10 +216,10 @@ export function setupFirstPersonViewModel(weapon:()=>GunId,show:()=>boolean,shif
     const p=Transform.getOrNull(engine.PlayerEntity)?.position
     if(p){
       const v=last?Math.hypot(p.x-last.x,p.z-last.z)/Math.max(dt,.001):0
-      speed+=((v<18?v:0)-speed)*Math.min(1,dt*10)
+      speed+=((v<36?Math.min(v,12):0)-speed)*(1-Math.exp(-dt*12))
       last=Vector3.clone(p)
     }
-    const running=shift()&&speed>1.1
+    const running=shift()
     animateRig(dt,running)
     if(dip>0&&model!==undefined){
       elapsed+=dt
@@ -225,7 +229,7 @@ export function setupFirstPersonViewModel(weapon:()=>GunId,show:()=>boolean,shif
     }
     if(remaining>0)return
     if(clip==='Firing'){play('Recoil');return}
-    play(running?'Sprinting':speed>.35?'Walking':'Idle')
+    play('Idle')
   })
 }
 

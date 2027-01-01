@@ -1,3 +1,4 @@
+import { inSession } from './sessions'
 import { Billboard,MaterialTransparencyMode } from '@dcl/sdk/ecs'
 import { mutantSurfaceY,BOMB } from '../shared/config'
 import { Entity, Material, MeshRenderer, Transform, engine } from '@dcl/sdk/ecs'
@@ -88,7 +89,7 @@ function animateBlast(dt:number){
 function system(dt:number){
  animateBlast(dt)
  const seen=new Set<string>()
- for(const [entity,bomb,t] of engine.getEntitiesWith(BombState,Transform)){
+ for(const [entity,bomb,t] of inSession(BombState,Transform)){
   seen.add(bomb.bombId)
   let v=visuals.get(bomb.bombId)
   if(!v){v=create(entity,t.position);visuals.set(bomb.bombId,v)}
